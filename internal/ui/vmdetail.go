@@ -1,0 +1,318 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/gogpu/ui/core/checkbox"
+	"github.com/gogpu/ui/core/datatable"
+	"github.com/gogpu/ui/core/scrollview"
+	"github.com/gogpu/ui/core/tabview"
+	"github.com/gogpu/ui/core/textfield"
+	"github.com/gogpu/ui/primitives"
+	"github.com/gogpu/ui/state"
+	"github.com/gogpu/ui/widget"
+
+	"virtualos/internal/model"
+)
+
+// kvRow is a line of the Hardware/Options tables.
+type kvRow struct{ key, value string }
+
+// newVMView is the per-VM panel: header plus Summary/Hardware/Options/Snapshots/Console tabs.
+func (a *App) newVMView() widget.Widget {
+	s := a.st
+	header := primitives.HBox(s.title("").ContentSignal(a.sig.vmTitle), s.muted("").ContentSignal(a.sig.vmState)).
+		Gap(12).PaddingXY(12, 8).Background(s.cs.Surface).CrossAlign(primitives.CrossAxisCenter)
+	tabs := tabview.New([]tabview.Tab{
+		{Label: "Summary", Content: a.vmSummaryTab()},
+		{Label: "Hardware", Content: a.kvTab(func() []kvRow { return a.hwRows }, "Edit hardware")},
+		{Label: "Options", Content: a.kvTab(func() []kvRow { return a.optRows }, "Edit options")},
+		{Label: "Snapshots", Content: a.newSnapshotsTab()},
+		{Label: "Console", Content: a.vmConsoleTab()},
+	}, tabview.PainterOpt(s.p.TabView))
+	return primitives.VBox(header, primitives.Expanded(tabs)).CrossAlign(primitives.CrossAxisStretch)
+}
+
+func (a *App) vmSummaryTab() widget.Widget {
+	s, sg := a.st, a.sig
+	status := s.card("Status",
+		s.kv("State", sg.vmState), s.kv("QEMU process ID", sg.vmPID), s.kv("Uptime", sg.vmUptime),
+	)
+	usage := s.card("Resource usage",
+		s.bound(sg.vmCPUTxt), a.usageBar(sg.vmCPU, s.cs.Primary),
+		s.bound(sg.vmMemTxt), a.usageBar(sg.vmMem, s.cs.Warning),
+	)
+	cfg := s.card("Configuration", s.kv("Compute", sg.vmCompute), s.kv("Display", sg.vmDisplay))
+	notes := s.card("Notes", s.bound(sg.vmNotes))
+	row := primitives.HBox(primitives.Expanded(status), primitives.Expanded(usage)).Gap(10)
+	content := s.pane(row, cfg, notes).CrossAlign(primitives.CrossAxisStretch)
+	return scrollview.New(content, scrollview.PainterOpt(s.p.Scrollbar))
+}
+
+// kvTab shows a two-column read-only table with an Edit button above it.
+func (a *App) kvTab(rows func() []kvRow, editLabel string) widget.Widget {
+	cols := []datatable.Column{
+		{Key: "key", Title: "Item", Width: 220},
+		{Key: "value", Title: "Value", MinWidth: 240},
+	}
+	get := func() []kvRow {
+		a.mu.RLock()
+		defer a.mu.RUnlock()
+		return rows()
+	}
+	count := func() int { return len(get()) }
+	cell := func(row int, col string) string {
+		r := get()
+		if row < 0 || row >= len(r) {
+			return ""
+		}
+		if col == "key" {
+			return r[row].key
+		}
+		return r[row].value
+	}
+	table := a.newTable(cols, -1, nil, count, cell, datatable.SelectionModeOpt(datatable.SelectionNone))
+	edit := a.st.btn(editLabel, a.editSelected)
+	bar := primitives.HBox(edit).PaddingXY(8, 6)
+	return primitives.VBox(bar, primitives.Expanded(table)).CrossAlign(primitives.CrossAxisStretch)
+}
+
+func (a *App) vmConsoleTab() widget.Widget {
+	s, sg := a.st, a.sig
+	start := s.primaryBtn("Start VM", a.startSelected, buttonDisabled(sg.offStart))
+	body := s.card("Console",
+		s.kv("Display", sg.vmDisplay), s.kv("Address", sg.vmAddr), s.bound(sg.vmHint), start,
+	)
+	return s.pane(body).CrossAlign(primitives.CrossAxisStretch)
+}
+
+// --- Selection-derived data ---------------------------------------------------
+
+// applySelection recomputes everything that depends on the selected VM: toolbar
+// enablement, summary texts and the Hardware/Options tables. Safe from any goroutine.
+func (a *App) applySelection() {
+	sg := a.sig
+	vm, st, ok := a.selectedVM()
+	if !ok {
+		a.mu.Lock()
+		a.hwRows, a.optRows = nil, nil
+		a.mu.Unlock()
+		sg.vmTitle.Set("No VM selected")
+		for _, f := range []state.Signal[bool]{sg.offStart, sg.offShutdown, sg.offStop, sg.offReset, sg.offPause, sg.offClone, sg.offDelete} {
+			f.Set(true)
+		}
+		return
+	}
+	stopped := st.State == model.StateStopped || st.State == model.StateError
+	live := st.State == model.StateRunning || st.State == model.StatePaused
+	sg.offStart.Set(!stopped)
+	sg.offShutdown.Set(st.State != model.StateRunning)
+	sg.offStop.Set(!live && st.State != model.StateStarting && st.State != model.StateStopping)
+	sg.offReset.Set(st.State != model.StateRunning)
+	sg.offPause.Set(!live)
+	sg.offClone.Set(false)
+	sg.offDelete.Set(!stopped)
+	sg.pauseLabel.Set(map[bool]string{true: "Resume", false: "Pause"}[st.State == model.StatePaused])
+
+	sg.vmTitle.Set("Virtual Machine " + vmLabel(vm))
+	stateTxt := string(st.State)
+	if st.State == model.StateError && st.Err != "" {
+		stateTxt += ": " + st.Err
+	}
+	sg.vmState.Set(stateTxt)
+	sg.vmPID.Set(pidText(st.PID))
+	sg.vmUptime.Set(fmtDuration(st.Uptime))
+	sg.vmCPUTxt.Set("CPU: " + fmtPct(st.CPUPct))
+	sg.vmCPU.Set(clamp01(st.CPUPct / 100))
+	sg.vmMemTxt.Set(fmt.Sprintf("Memory: %s of %s", fmtMB(st.MemUsedMB), fmtMB(vm.MemoryMB)))
+	sg.vmMem.Set(ratio(st.MemUsedMB, vm.MemoryMB))
+	sg.vmCompute.Set(fmt.Sprintf("%d vCPU (%d socket x %d cores), %s RAM", vm.Sockets*vm.Cores, vm.Sockets, vm.Cores, fmtMB(vm.MemoryMB)))
+	sg.vmNotes.Set(orDash(vm.Notes))
+	sg.vmDisplay.Set(vm.Display)
+	addr, hint := consoleInfo(vm)
+	sg.vmAddr.Set(addr)
+	sg.vmHint.Set(hint)
+
+	a.mu.Lock()
+	a.hwRows, a.optRows = hardwareRows(vm), optionRows(vm)
+	a.mu.Unlock()
+}
+
+func pidText(pid int) string {
+	if pid <= 0 {
+		return "-"
+	}
+	return fmt.Sprint(pid)
+}
+
+// vncPort resolves VM.VNCPort, which may be a display number (1) or a TCP port (5901).
+func vncPort(p int) int {
+	if p > 0 && p < 100 {
+		return 5900 + p
+	}
+	return p
+}
+
+// consoleInfo describes how to reach the VM's screen for each display backend.
+func consoleInfo(vm model.VM) (addr, hint string) {
+	switch vm.Display {
+	case "vnc":
+		port := vncPort(vm.VNCPort)
+		return fmt.Sprintf("127.0.0.1:%d", port), "Connect any VNC client (TigerVNC, RealVNC, Remmina) to the address above."
+	case "sdl", "gtk":
+		return "-", "QEMU opens its own " + strings.ToUpper(vm.Display) + " window when the VM starts."
+	default:
+		return "-", "This VM runs headless: edit its options to enable SDL, GTK or VNC."
+	}
+}
+
+func hardwareRows(vm model.VM) []kvRow {
+	rows := []kvRow{
+		{"Memory", fmtMB(vm.MemoryMB)},
+		{"Processors", fmt.Sprintf("%d (%d sockets, %d cores)", vm.Sockets*vm.Cores, vm.Sockets, vm.Cores)},
+		{"BIOS", vm.BIOS},
+		{"Machine", vm.Machine},
+		{"Display", vm.Display},
+		{"CD/DVD Drive", orDash(vm.ISO)},
+	}
+	for _, d := range vm.Disks {
+		rows = append(rows, kvRow{"Hard Disk (" + d.Bus + ")", fmt.Sprintf("%s, %d GiB", d.Path, d.SizeGB)})
+	}
+	for i, n := range vm.NICs {
+		rows = append(rows, kvRow{fmt.Sprintf("Network Device (net%d)", i), fmt.Sprintf("%s=%s, NAT", n.Model, orDash(n.MAC))})
+	}
+	return rows
+}
+
+func optionRows(vm model.VM) []kvRow {
+	return []kvRow{
+		{"Name", vm.Name},
+		{"OS Type", vm.OS},
+		{"Architecture", vm.Arch},
+		{"Accelerator", vm.Accel},
+		{"Start at boot", yesNo(vm.StartOnBoot)},
+		{"VNC port", orDash(fmt.Sprint(vncPort(vm.VNCPort)))},
+		{"Created", vm.CreatedAt.Format("2006-01-02 15:04:05")},
+		{"Notes", orDash(vm.Notes)},
+	}
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "Yes"
+	}
+	return "No"
+}
+
+// --- Toolbar actions (UI thread; service calls run in goroutines) --------------
+
+func (a *App) vmAction(name string, fn func(ctx context.Context, id int) error) {
+	vm, _, ok := a.selectedVM()
+	if !ok {
+		return
+	}
+	a.run(fmt.Sprintf("%s VM %d", name, vm.ID), func(ctx context.Context) error { return fn(ctx, vm.ID) })
+}
+
+func (a *App) startSelected() {
+	a.vmAction("Start", func(ctx context.Context, id int) error { return a.svc.StartVM(ctx, id) })
+}
+
+func (a *App) shutdownSelected() {
+	a.vmAction("Shutdown", func(ctx context.Context, id int) error { return a.svc.StopVM(ctx, id, false) })
+}
+
+func (a *App) stopSelected() {
+	vm, _, ok := a.selectedVM()
+	if !ok {
+		return
+	}
+	a.confirm("Stop VM", fmt.Sprintf("Force-stop VM %s? Like pulling the power plug, unsaved guest data is lost.", vmLabel(vm)), "Stop", func() {
+		a.vmAction("Stop", func(ctx context.Context, id int) error { return a.svc.StopVM(ctx, id, true) })
+	})
+}
+
+func (a *App) resetSelected() {
+	vm, _, ok := a.selectedVM()
+	if !ok {
+		return
+	}
+	a.confirm("Reset VM", fmt.Sprintf("Hard-reset VM %s?", vmLabel(vm)), "Reset", func() {
+		a.vmAction("Reset", func(ctx context.Context, id int) error { return a.svc.ResetVM(ctx, id) })
+	})
+}
+
+func (a *App) togglePause() {
+	_, st, ok := a.selectedVM()
+	if !ok {
+		return
+	}
+	if st.State == model.StatePaused {
+		a.vmAction("Resume", func(ctx context.Context, id int) error { return a.svc.ResumeVM(ctx, id) })
+		return
+	}
+	a.vmAction("Pause", func(ctx context.Context, id int) error { return a.svc.PauseVM(ctx, id) })
+}
+
+func (a *App) cloneSelected() {
+	vm, _, ok := a.selectedVM()
+	if !ok {
+		return
+	}
+	name := state.NewSignal(vm.Name + "-clone")
+	body := a.field("New name", textfield.New(textfield.ValueSignal(name)))
+	a.formDialog("Clone VM "+vmLabel(vm), body, "Clone", 440,
+		func() string { return validateName(name.Get()) },
+		func() {
+			newName := strings.TrimSpace(name.Get())
+			a.run(fmt.Sprintf("Clone VM %d", vm.ID), func(ctx context.Context) error {
+				_, err := a.svc.CloneVM(ctx, vm.ID, newName)
+				return err
+			})
+		})
+}
+
+func (a *App) deleteSelected() {
+	vm, _, ok := a.selectedVM()
+	if !ok {
+		return
+	}
+	purge := state.NewSignal(true)
+	body := primitives.VBox(
+		a.st.text(fmt.Sprintf("Permanently delete VM %s?", vmLabel(vm))),
+		checkbox.New(checkbox.Label("Also delete its disk images"), checkbox.CheckedSignal(purge), checkbox.PainterOpt(a.st.p.Checkbox)),
+	).Gap(8)
+	a.formDialog("Delete VM", body, "Delete", 440, nil, func() {
+		doPurge := purge.Get()
+		a.run(fmt.Sprintf("Delete VM %d", vm.ID), func(ctx context.Context) error {
+			return a.svc.DeleteVM(ctx, vm.ID, doPurge)
+		})
+	})
+}
+
+// editSelected opens the shared edit dialog for the selected VM.
+func (a *App) editSelected() {
+	if vm, _, ok := a.selectedVM(); ok {
+		a.openEditVM(vm)
+	}
+}
+
+// validateName enforces a simple, shell-safe VM/snapshot name.
+func validateName(name string) string {
+	name = strings.TrimSpace(name)
+	switch {
+	case name == "":
+		return "Name is required."
+	case len(name) > 63:
+		return "Name must be at most 63 characters."
+	}
+	for _, r := range name {
+		ok := r == '-' || r == '_' || r == '.' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if !ok {
+			return "Use letters, digits, '-', '_' or '.' only."
+		}
+	}
+	return ""
+}

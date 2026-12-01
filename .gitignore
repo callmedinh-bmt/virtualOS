@@ -1,0 +1,7 @@
+.env
+*.exe
+/bin/
+/data/
+*.log
+*.qcow2
+*.iso

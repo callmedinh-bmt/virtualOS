@@ -1,0 +1,16 @@
+# 2026/12/02 00:24:50.668237 [TestServiceAcceptsOnlyWhatBackendCanStart] [rapid] draw name: "-"
+# 2026/12/02 00:24:50.668237 [TestServiceAcceptsOnlyWhatBackendCanStart] [rapid] draw display: "sdl"
+# 2026/12/02 00:24:50.668237 [TestServiceAcceptsOnlyWhatBackendCanStart] [rapid] draw vnc: 0
+# 2026/12/02 00:24:50.668237 [TestServiceAcceptsOnlyWhatBackendCanStart] service accepted a VM the backend refuses to start: vm name "-" must not start with '-'
+# vm name="-" display="sdl" vnc=0
+# 
+v0.4.8#5892120662170344346
+0x0
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x0
