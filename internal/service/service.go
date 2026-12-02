@@ -383,6 +383,7 @@ func (s *Service) createVM(ctx context.Context, vm model.VM, tid int) (model.VM,
 	disks, created, err := s.createDisks(dctx, saved.ID, wanted)
 	if err == nil {
 		saved.Disks = disks
+		addDefaultSSHForward(&saved)
 		// Separate variable: a failed Save returns a zero VM and would lose the ID to roll back.
 		var final model.VM
 		if final, err = s.d.Store.Save(saved); err == nil {
@@ -391,6 +392,19 @@ func (s *Service) createVM(ctx context.Context, vm model.VM, tid int) (model.VM,
 	}
 	s.rollbackCreate(saved.ID, created)
 	return model.VM{}, fmt.Errorf("create vm %d: %w", saved.ID, err)
+}
+
+// sshPortBase + VM ID gives each new VM its own host port, so two VMs never fight over one.
+const sshPortBase = 2200
+
+// addDefaultSSHForward gives the first NIC a loopback-only SSH forward when the user set none.
+// Loopback keeps the guest's sshd off the LAN; the port is derived from the unique VM ID.
+func addDefaultSSHForward(vm *model.VM) {
+	port := sshPortBase + vm.ID
+	if len(vm.NICs) == 0 || len(vm.NICs[0].HostFwd) > 0 || port > 65535 {
+		return
+	}
+	vm.NICs[0].HostFwd = []string{fmt.Sprintf("tcp:127.0.0.1:%d-:22", port)}
 }
 
 // rollbackCreate removes only files this operation created plus the config.

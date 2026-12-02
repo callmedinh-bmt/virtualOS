@@ -34,11 +34,15 @@ type signals struct {
 	// Selected VM.
 	vmTitle, vmState, vmPID, vmUptime, vmCPUTxt, vmMemTxt state.Signal[string]
 	vmCPU, vmMem                                          state.Signal[float64]
-	vmCompute, vmNotes, vmDisplay, vmHint, vmAddr         state.Signal[string]
+	vmCompute, vmNotes, vmDisplay, vmHint, vmAddr, vmSSH  state.Signal[string]
 
 	// Toolbar: true means the button is disabled.
 	offStart, offShutdown, offStop, offReset, offPause, offClone, offDelete state.Signal[bool]
-	pauseLabel                                                              state.Signal[string]
+	offCompact                                                              state.Signal[bool] // Hardware tab: Compact disk
+
+	// diskUse caches the disk sizes of the selected VM for the Hardware tab.
+	diskUse    diskUsageCache
+	pauseLabel state.Signal[string]
 
 	// Snapshots tab.
 	snapMsg state.Signal[string]
@@ -60,9 +64,9 @@ func newSignals() *signals {
 		refreshErr: state.NewSignal(blank), activity: state.NewSignal(blank), alloc: str(), taskCount: state.NewSignal(blank),
 		vmTitle: state.NewSignal("No VM selected"), vmState: str(), vmPID: str(), vmUptime: str(),
 		vmCPUTxt: str(), vmMemTxt: str(), vmCPU: state.NewSignal(0.0), vmMem: state.NewSignal(0.0),
-		vmCompute: str(), vmNotes: str(), vmDisplay: str(), vmHint: str(), vmAddr: str(),
+		vmCompute: str(), vmNotes: str(), vmDisplay: str(), vmHint: str(), vmAddr: str(), vmSSH: str(),
 		offStart: flag(), offShutdown: flag(), offStop: flag(), offReset: flag(), offPause: flag(),
-		offClone: flag(), offDelete: flag(), pauseLabel: state.NewSignal("Pause"),
+		offClone: flag(), offDelete: flag(), offCompact: flag(), pauseLabel: state.NewSignal("Pause"),
 		snapMsg: state.NewSignal(loadingText), snapSel: state.NewSignal(-1), offSnap: flag(),
 		setSource: str(), setQEMUDir: str(), setSystem: str(), setImg: str(), setVer: str(),
 		setData: str(), setDisks: str(), setVMs: str(), setLog: str(),

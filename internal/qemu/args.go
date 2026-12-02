@@ -186,7 +186,8 @@ func machineArg(vm model.VM, goos string) string {
 func diskArgs(disks []model.Disk) []string {
 	var a []string
 	for i, d := range disks {
-		file := "file=" + escapeOpt(d.Path) + ",format=qcow2"
+		// discard/detect-zeroes let guest TRIM and zero writes shrink the qcow2 on the host.
+		file := "file=" + escapeOpt(d.Path) + ",format=qcow2,discard=unmap,detect-zeroes=unmap"
 		id := "disk" + strconv.Itoa(i)
 		switch d.Bus {
 		case "sata":
@@ -265,7 +266,9 @@ func BuildArgs(in ArgsInput) []string {
 	}
 	args = append(args, diskArgs(vm.Disks)...)
 	if vm.ISO != "" {
-		args = append(args, "-cdrom", vm.ISO, "-boot", "order=dc")
+		// Disk first, CD as fallback: an empty disk falls through to the installer, but once
+		// the OS is installed the reboot boots the disk instead of restarting the installer.
+		args = append(args, "-cdrom", vm.ISO, "-boot", "order=cd")
 	} else {
 		args = append(args, "-boot", "order=c")
 	}

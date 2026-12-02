@@ -56,6 +56,13 @@ type VM struct {
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
+// DiskUsage is the size of a qcow2 image: ActualBytes is what it occupies on the host,
+// VirtualBytes is the size the guest sees.
+type DiskUsage struct {
+	ActualBytes  int64
+	VirtualBytes int64
+}
+
 // Status is the live runtime status of a VM.
 type Status struct {
 	State     State
@@ -145,6 +152,11 @@ type Backend interface {
 	ConsoleAddr(id int) (string, error)
 
 	CreateDisk(ctx context.Context, path string, sizeGB int) error
+	// DiskUsage reports the real (on-host) and virtual size of a qcow2 image.
+	DiskUsage(ctx context.Context, path string) (DiskUsage, error)
+	// CompactDisk rewrites a qcow2 image without unused blocks (offline only). It must refuse
+	// images with internal snapshots, because qemu-img convert would silently drop them.
+	CompactDisk(ctx context.Context, path string) error
 	ListSnapshots(ctx context.Context, vm VM) ([]Snapshot, error)
 	CreateSnapshot(ctx context.Context, vm VM, name string) error
 	RestoreSnapshot(ctx context.Context, vm VM, name string) error
@@ -176,6 +188,11 @@ type Service interface {
 	VMStatus(id int) Status
 	// ConsoleAddr: see Backend.ConsoleAddr.
 	ConsoleAddr(id int) (string, error)
+
+	// DiskUsages returns one entry per disk of the VM, in VM.Disks order.
+	DiskUsages(ctx context.Context, id int) ([]DiskUsage, error)
+	// CompactDisks shrinks every disk of a stopped VM; fails without touching a disk that has snapshots.
+	CompactDisks(ctx context.Context, id int) error
 
 	ListSnapshots(ctx context.Context, id int) ([]Snapshot, error)
 	CreateSnapshot(ctx context.Context, id int, name string) error

@@ -69,6 +69,7 @@ type record struct {
 	state     model.State
 	startedAt time.Time
 	snaps     []model.Snapshot
+	actual    []int64 // on-host bytes per disk; filled lazily by diskActualLocked
 }
 
 // Service is a thread-safe in-memory model.Service.
@@ -705,6 +706,55 @@ func (s *Service) InstallQEMU(ctx context.Context, progress func(string)) error 
 	s.installed = true
 	s.mu.Unlock()
 	return nil
+}
+
+// diskActualLocked returns the simulated on-host size of each disk, seeding it at 13% of the
+// virtual size so the UI shows actual < virtual. Caller holds mu.
+func diskActualLocked(r *record) []int64 {
+	if len(r.actual) != len(r.vm.Disks) {
+		r.actual = make([]int64, len(r.vm.Disks))
+		for i, d := range r.vm.Disks {
+			r.actual[i] = int64(d.SizeGB) << 30 * 13 / 100
+		}
+	}
+	return r.actual
+}
+
+// DiskUsages returns the simulated real and virtual size of each disk of the VM.
+func (s *Service) DiskUsages(ctx context.Context, id int) ([]model.DiskUsage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.faults["DiskUsages"]; err != nil {
+		return nil, err
+	}
+	r, err := s.get(id)
+	if err != nil {
+		return nil, fmt.Errorf("disk usages: %w", err)
+	}
+	actual := diskActualLocked(r)
+	out := make([]model.DiskUsage, len(r.vm.Disks))
+	for i, d := range r.vm.Disks {
+		out[i] = model.DiskUsage{ActualBytes: actual[i], VirtualBytes: int64(d.SizeGB) << 30}
+	}
+	return out, nil
+}
+
+// CompactDisks shrinks the simulated on-host size of every disk; only allowed while the VM is off.
+func (s *Service) CompactDisks(ctx context.Context, id int) error {
+	return s.do(ctx, "CompactDisks", id, "Compact disks", func() error {
+		r, err := s.get(id)
+		if err != nil {
+			return err
+		}
+		if err := requireOff(r, "compact the disks of"); err != nil {
+			return err
+		}
+		actual := diskActualLocked(r)
+		for i := range actual {
+			actual[i] = max(actual[i]*6/10, 1<<20)
+		}
+		return nil
+	})
 }
 
 func cloneVM(vm model.VM) model.VM {

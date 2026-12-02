@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/gogpu/ui/core/button"
 	"github.com/gogpu/ui/core/checkbox"
 	"github.com/gogpu/ui/core/datatable"
 	"github.com/gogpu/ui/core/scrollview"
@@ -27,7 +30,7 @@ func (a *App) newVMView() widget.Widget {
 		Gap(12).PaddingXY(12, 8).Background(s.cs.Surface).CrossAlign(primitives.CrossAxisCenter)
 	tabs := tabview.New([]tabview.Tab{
 		{Label: "Summary", Content: a.vmSummaryTab()},
-		{Label: "Hardware", Content: a.kvTab(func() []kvRow { return a.hwRows }, "Edit hardware")},
+		{Label: "Hardware", Content: a.kvTab(func() []kvRow { return a.hwRows }, "Edit hardware", a.st.btn("Compact disk", a.compactSelected, button.DisabledSignal(a.sig.offCompact)))},
 		{Label: "Options", Content: a.kvTab(func() []kvRow { return a.optRows }, "Edit options")},
 		{Label: "Snapshots", Content: a.newSnapshotsTab()},
 		{Label: "Console", Content: a.vmConsoleTab()},
@@ -44,15 +47,17 @@ func (a *App) vmSummaryTab() widget.Widget {
 		s.bound(sg.vmCPUTxt), a.usageBar(sg.vmCPU, s.cs.Primary),
 		s.bound(sg.vmMemTxt), a.usageBar(sg.vmMem, s.cs.Warning),
 	)
-	cfg := s.card("Configuration", s.kv("Compute", sg.vmCompute), s.kv("Display", sg.vmDisplay))
+	cfg := s.card("Configuration",
+		s.kv("Compute", sg.vmCompute), s.kv("Display", sg.vmDisplay), s.kv("SSH", sg.vmSSH),
+	)
 	notes := s.card("Notes", s.bound(sg.vmNotes))
 	row := primitives.HBox(primitives.Expanded(status), primitives.Expanded(usage)).Gap(10)
 	content := s.pane(row, cfg, notes).CrossAlign(primitives.CrossAxisStretch)
 	return scrollview.New(content, scrollview.PainterOpt(s.p.Scrollbar))
 }
 
-// kvTab shows a two-column read-only table with an Edit button above it.
-func (a *App) kvTab(rows func() []kvRow, editLabel string) widget.Widget {
+// kvTab shows a two-column read-only table with an Edit button (plus optional extra buttons) above it.
+func (a *App) kvTab(rows func() []kvRow, editLabel string, extra ...widget.Widget) widget.Widget {
 	cols := []datatable.Column{
 		{Key: "key", Title: "Item", Width: 220},
 		{Key: "value", Title: "Value", MinWidth: 240},
@@ -75,7 +80,7 @@ func (a *App) kvTab(rows func() []kvRow, editLabel string) widget.Widget {
 	}
 	table := a.newTable(cols, -1, nil, count, cell, datatable.SelectionModeOpt(datatable.SelectionNone))
 	edit := a.st.btn(editLabel, a.editSelected)
-	bar := primitives.HBox(edit).PaddingXY(8, 6)
+	bar := primitives.HBox(append([]widget.Widget{edit}, extra...)...).Gap(8).PaddingXY(8, 6)
 	return primitives.VBox(bar, primitives.Expanded(table)).CrossAlign(primitives.CrossAxisStretch)
 }
 
@@ -92,7 +97,7 @@ func (a *App) applySelection() {
 		a.mu.Unlock()
 		sg.vmTitle.Set("No VM selected")
 		a.consoleUpdate(model.VM{}, model.Status{}, false)
-		for _, f := range []state.Signal[bool]{sg.offStart, sg.offShutdown, sg.offStop, sg.offReset, sg.offPause, sg.offClone, sg.offDelete} {
+		for _, f := range []state.Signal[bool]{sg.offStart, sg.offShutdown, sg.offStop, sg.offReset, sg.offPause, sg.offClone, sg.offDelete, sg.offCompact} {
 			f.Set(true)
 		}
 		return
@@ -106,6 +111,7 @@ func (a *App) applySelection() {
 	sg.offPause.Set(!live)
 	sg.offClone.Set(false)
 	sg.offDelete.Set(!stopped)
+	sg.offCompact.Set(!stopped)
 	sg.pauseLabel.Set(map[bool]string{true: "Resume", false: "Pause"}[st.State == model.StatePaused])
 
 	sg.vmTitle.Set("Virtual Machine " + vmLabel(vm))
@@ -125,12 +131,110 @@ func (a *App) applySelection() {
 	sg.vmDisplay.Set(vm.Display)
 	addr, hint := consoleInfo(vm)
 	sg.vmAddr.Set(addr)
+	sg.vmSSH.Set(sshCommand(vm))
 	sg.vmHint.Set(hint)
 	a.consoleUpdate(vm, st, true)
 
 	a.mu.Lock()
-	a.hwRows, a.optRows = hardwareRows(vm), optionRows(vm)
+	a.hwRows, a.optRows = hardwareRows(vm, sg.diskUse.get(vm.ID)), optionRows(vm)
 	a.mu.Unlock()
+	a.requestDiskUsage(vm.ID, false)
+}
+
+// diskUsageTTL bounds how often the (potentially slow) disk probe runs while a VM stays selected.
+const diskUsageTTL = 30 * time.Second
+
+// diskUsageCache holds the disk sizes of the most recently selected VM. gen invalidates
+// in-flight fetches when the selection changes or a fresh fetch is forced.
+type diskUsageCache struct {
+	mu    sync.Mutex
+	id    int
+	gen   int
+	usage []model.DiskUsage
+	at    time.Time
+}
+
+// get returns the cached usage for id, or nil when the cache holds another VM.
+func (c *diskUsageCache) get(id int) []model.DiskUsage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.id != id {
+		return nil
+	}
+	return c.usage
+}
+
+// invalidate makes the next requestDiskUsage refetch, e.g. after the disks changed.
+func (c *diskUsageCache) invalidate() {
+	c.mu.Lock()
+	c.at = time.Time{}
+	c.mu.Unlock()
+}
+
+// begin decides whether a fetch for id is needed and returns its generation.
+func (c *diskUsageCache) begin(id int, force bool) (gen int, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.id != id {
+		c.id, c.usage, c.at = id, nil, time.Time{}
+	} else if !force && time.Since(c.at) < diskUsageTTL {
+		return 0, false
+	}
+	c.gen++
+	c.at = time.Now() // also throttles retries after an error
+	return c.gen, true
+}
+
+// finish stores a fetch result unless a newer fetch or another selection superseded it.
+func (c *diskUsageCache) finish(id, gen int, usage []model.DiskUsage) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.id != id || c.gen != gen {
+		return false
+	}
+	c.usage = usage
+	return true
+}
+
+// requestDiskUsage refreshes the Hardware disk sizes in the background. Errors only drop
+// the "(using ...)" suffix: the row stays valid without it.
+func (a *App) requestDiskUsage(id int, force bool) {
+	c := &a.sig.diskUse
+	gen, ok := c.begin(id, force)
+	if !ok {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, a.actionTimeout)
+		defer cancel()
+		usage, err := a.svc.DiskUsages(ctx, id)
+		if err != nil {
+			a.log.Warn("disk usage unavailable", "vm", id, "err", err)
+			usage = nil
+		}
+		if !c.finish(id, gen, usage) {
+			return
+		}
+		vm, _, ok := a.vmSnapshot(id)
+		if !ok {
+			return
+		}
+		a.mu.Lock()
+		if cur, selected := parseVMNode(a.selected); selected && cur == id {
+			a.hwRows = hardwareRows(vm, usage)
+		}
+		a.mu.Unlock()
+		a.wake()
+	}()
+}
+
+// compactSelected shrinks the disks of the selected (stopped) VM, then re-reads their sizes.
+func (a *App) compactSelected() {
+	a.vmAction("Compact disk", func(ctx context.Context, id int) error {
+		err := a.svc.CompactDisks(ctx, id)
+		a.sig.diskUse.invalidate() // refresh() runs applySelection next and refetches the sizes
+		return err
+	})
 }
 
 func pidText(pid int) string {
@@ -163,7 +267,8 @@ func consoleInfo(vm model.VM) (addr, hint string) {
 	}
 }
 
-func hardwareRows(vm model.VM) []kvRow {
+// hardwareRows lists the Hardware tab; usage (optional, in vm.Disks order) adds the real disk size.
+func hardwareRows(vm model.VM, usage []model.DiskUsage) []kvRow {
 	rows := []kvRow{
 		{"Memory", fmtMB(vm.MemoryMB)},
 		{"Processors", fmt.Sprintf("%d (%d sockets, %d cores)", vm.Sockets*vm.Cores, vm.Sockets, vm.Cores)},
@@ -172,8 +277,12 @@ func hardwareRows(vm model.VM) []kvRow {
 		{"Display", vm.Display},
 		{"CD/DVD Drive", orDash(vm.ISO)},
 	}
-	for _, d := range vm.Disks {
-		rows = append(rows, kvRow{"Hard Disk (" + d.Bus + ")", fmt.Sprintf("%s, %d GiB", d.Path, d.SizeGB)})
+	for i, d := range vm.Disks {
+		val := fmt.Sprintf("%s, %d GiB", d.Path, d.SizeGB)
+		if i < len(usage) && usage[i].ActualBytes > 0 {
+			val += " (using " + fmtBytes(usage[i].ActualBytes) + ")"
+		}
+		rows = append(rows, kvRow{"Hard Disk (" + d.Bus + ")", val})
 	}
 	for i, n := range vm.NICs {
 		rows = append(rows, kvRow{fmt.Sprintf("Network Device (net%d)", i), fmt.Sprintf("%s=%s, NAT", n.Model, orDash(n.MAC))})

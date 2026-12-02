@@ -1,0 +1,10 @@
+# 2026/12/02 07:50:27.068907 [TestBuildArgsHostileInputNeverInjects] [rapid] draw vm: model.VM{ID:100, Name:"vm1", OS:"linux", Arch:"x86_64", Sockets:1, Cores:2, MemoryMB:1024, BIOS:"seabios", Machine:"q35", Accel:"auto", Display:"sdl", VNCPort:0, ISO:"", Disks:[]model.Disk{model.Disk{ID:"disk0", Path:"/data/disks/vm-100-disk-0.qcow2", SizeGB:8, Bus:"virtio"}}, NICs:[]model.NIC{model.NIC{Model:"virtio-net-pci", MAC:"52:54:00:aa:bb:cc", HostFwd:[]string{"tcp::2222-:22"}}}, StartOnBoot:false, Notes:"", CreatedAt:time.Date(1, time.January, 1, 0, 0, 0, 0, time.UTC)}
+# 2026/12/02 07:50:27.068907 [TestBuildArgsHostileInputNeverInjects] -drive: unexpected sub-option key "discard" in "file=/data/disks/vm-100-disk-0.qcow2,format=qcow2,discard=unmap,detect-zeroes=unmap,if=virtio"
+# 
+v0.4.8#3344333400336950427
+0x0
+0x1
+0x0
+0x0
+0x0
+0x1

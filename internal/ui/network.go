@@ -174,3 +174,22 @@ func orAny(s string) string {
 	}
 	return s
 }
+
+// sshCommand returns the ssh command for the first tcp forward to guest port 22.
+// Wildcard hosts (empty or 0.0.0.0) listen on all interfaces, so 127.0.0.1 is shown.
+func sshCommand(vm model.VM) string {
+	for _, n := range vm.NICs {
+		for _, spec := range n.HostFwd {
+			f, ok := parseHostFwd(spec)
+			if !ok || f.proto != "tcp" || f.guestPort != "22" {
+				continue
+			}
+			host := f.hostAddr
+			if host == "" || host == "0.0.0.0" {
+				host = "127.0.0.1"
+			}
+			return fmt.Sprintf("ssh -p %s <user>@%s", f.hostPort, host)
+		}
+	}
+	return "No SSH forward. Add hostfwd tcp:127.0.0.1:2222-:22 in Hardware > Edit, then run: ssh -p 2222 <user>@127.0.0.1"
+}

@@ -102,6 +102,13 @@ type fakeBackend struct {
 	info        *model.QEMUInfo // overrides the Info() derived from installed
 	consoleAddr string          // returned by ConsoleAddr
 	consoleErr  error           // when set, ConsoleAddr fails with it
+
+	usage       map[string]model.DiskUsage // DiskUsage result by base file name
+	usageErr    map[string]error           // DiskUsage failure by base file name
+	compactErr  map[string]error           // CompactDisk failure by base file name
+	onCompact   func(path string)          // runs inside CompactDisk (widens race windows)
+	compactNow  int
+	compactPeak int
 }
 
 func newFakeBackend() *fakeBackend {
@@ -207,6 +214,31 @@ func (b *fakeBackend) CreateDisk(_ context.Context, path string, sizeGB int) err
 		return err
 	}
 	return os.WriteFile(path, []byte("qcow"), 0o600)
+}
+
+func (b *fakeBackend) DiskUsage(_ context.Context, path string) (model.DiskUsage, error) {
+	b.rec("diskusage " + filepath.Base(path))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.usageErr[filepath.Base(path)]; err != nil {
+		return model.DiskUsage{}, err
+	}
+	return b.usage[filepath.Base(path)], nil
+}
+func (b *fakeBackend) CompactDisk(_ context.Context, path string) error {
+	b.rec("compact " + filepath.Base(path))
+	b.mu.Lock()
+	b.compactNow++
+	b.compactPeak = max(b.compactPeak, b.compactNow)
+	hook, err := b.onCompact, b.compactErr[filepath.Base(path)]
+	b.mu.Unlock()
+	if hook != nil {
+		hook(path)
+	}
+	b.mu.Lock()
+	b.compactNow--
+	b.mu.Unlock()
+	return err
 }
 
 func (b *fakeBackend) ListSnapshots(context.Context, model.VM) ([]model.Snapshot, error) {

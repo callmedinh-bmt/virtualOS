@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
+	"net"
 	"strconv"
 	"strings"
 
@@ -72,6 +74,7 @@ func (a *App) newVMForm(vm *model.VM) *vmForm {
 		mem: state.NewSignal(float32(2048)), disk: state.NewSignal(float32(32)),
 	}
 	if vm == nil {
+		f.fwd.Set(a.defaultSSHForward())
 		return f
 	}
 	f.name.Set(vm.Name)
@@ -94,7 +97,50 @@ func (a *App) newVMForm(vm *model.VM) *vmForm {
 		f.nic.Set(indexOf(choiceNIC, vm.NICs[0].Model))
 		f.fwd.Set(strings.Join(vm.NICs[0].HostFwd, ", "))
 	}
+	if f.fwd.Get() == "" {
+		// Older VMs have no forward; pre-fill one so SSH works without hand-typing a rule.
+		f.fwd.Set(a.defaultSSHForward())
+	}
 	return f
+}
+
+// defaultSSHForward proposes a loopback-only SSH rule on a random free host port.
+func (a *App) defaultSSHForward() string {
+	used := map[int]bool{}
+	for _, vm := range a.vmsCopy() {
+		for _, n := range vm.NICs {
+			for _, spec := range n.HostFwd {
+				if f, ok := parseHostFwd(spec); ok {
+					p, _ := strconv.Atoi(f.hostPort)
+					used[p] = true
+				}
+			}
+		}
+	}
+	port, ok := randomFreePort(used)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("tcp:127.0.0.1:%d-:22", port)
+}
+
+// randomFreePort picks a port in the dynamic range that no VM uses and the host can bind now.
+// Random (not sequential) so a stale rule or another app on a fixed port is unlikely to clash.
+func randomFreePort(used map[int]bool) (int, bool) {
+	const lo, hi = 20000, 60000
+	for range 50 {
+		p := lo + rand.IntN(hi-lo)
+		if used[p] {
+			continue
+		}
+		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(p))
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return p, true
+	}
+	return 0, false
 }
 
 // nextVNCPort proposes the first free port from 5901 so new VMs do not collide.
@@ -310,7 +356,7 @@ func (a *App) stepNetwork(f *vmForm) widget.Widget {
 	return primitives.VBox(
 		a.field("Mode", a.st.text("User-mode NAT (QEMU SLIRP)")),
 		a.field("Model", a.choice(choiceNIC, f.nic)),
-		a.field("Port forwards", a.input(f.fwd, "tcp::2222-:22, tcp::8080-:80")),
+		a.field("Port forwards", a.input(f.fwd, "tcp:127.0.0.1:2222-:22, tcp::8080-:80")),
 		a.st.muted("Comma-separated hostfwd rules: proto:hostaddr:hostport-guestaddr:guestport."),
 	).Gap(10)
 }
