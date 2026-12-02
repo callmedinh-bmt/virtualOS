@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strconv"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // ErrInvalid wraps every validation failure so the UI can use errors.Is.
@@ -38,7 +38,7 @@ var (
 	validBIOS    = set("seabios", "uefi")
 	validMachine = set("q35", "pc")
 	validAccel   = set("auto", "whpx", "kvm", "hvf", "tcg")
-	validDisplay = set("sdl", "gtk", "vnc", "none")
+	validDisplay = set("embedded", "sdl", "gtk", "vnc", "none")
 	validBus     = set("virtio", "sata", "ide")
 	validNIC     = set("virtio-net-pci", "e1000", "rtl8139")
 )
@@ -78,7 +78,7 @@ func applyDefaults(vm *model.VM) {
 	setDefault(&vm.BIOS, "seabios")
 	setDefault(&vm.Machine, "q35")
 	setDefault(&vm.Accel, "auto")
-	setDefault(&vm.Display, "sdl")
+	setDefault(&vm.Display, "embedded")
 	if vm.Sockets == 0 {
 		vm.Sockets = 1
 	}

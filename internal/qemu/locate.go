@@ -52,21 +52,40 @@ func (l locator) isFile(path string) bool {
 // find resolves a binary: app QEMU dir first (so a bundled/installed copy wins),
 // then PATH, then default directories.
 func (l locator) find(name string) (string, error) {
+	p, _, err := l.findWithSource(name)
+	return p, err
+}
+
+// samePath compares paths after Clean; Windows paths are case-insensitive.
+func (l locator) samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if l.goos == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// findWithSource is find plus where the binary came from: "app", "path" or "default".
+func (l locator) findWithSource(name string) (path, source string, err error) {
 	exe := l.exeName(name)
 	if l.qemuDir != "" {
 		if p := filepath.Join(l.qemuDir, exe); l.isFile(p) {
-			return p, nil
+			return p, "app", nil
 		}
 	}
-	if p, err := l.lookPath(name); err == nil {
-		return p, nil
+	if p, lerr := l.lookPath(name); lerr == nil {
+		// PATH may itself contain the app dir; report that as "app".
+		if l.qemuDir != "" && l.samePath(filepath.Dir(p), l.qemuDir) {
+			return p, "app", nil
+		}
+		return p, "path", nil
 	}
 	for _, d := range l.defaultDirs() {
 		if p := filepath.Join(d, exe); l.isFile(p) {
-			return p, nil
+			return p, "default", nil
 		}
 	}
-	return "", fmt.Errorf("%s not found in %q, PATH or default locations", name, l.qemuDir)
+	return "", "", fmt.Errorf("%s not found in %q, PATH or default locations", name, l.qemuDir)
 }
 
 // systemBinaryName maps a VM arch to its qemu-system binary; unknown archs are

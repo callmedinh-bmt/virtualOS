@@ -14,7 +14,7 @@ import (
 	"github.com/gogpu/ui/state"
 	"github.com/gogpu/ui/widget"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // kvRow is a line of the Hardware/Options tables.
@@ -31,7 +31,7 @@ func (a *App) newVMView() widget.Widget {
 		{Label: "Options", Content: a.kvTab(func() []kvRow { return a.optRows }, "Edit options")},
 		{Label: "Snapshots", Content: a.newSnapshotsTab()},
 		{Label: "Console", Content: a.vmConsoleTab()},
-	}, tabview.PainterOpt(s.p.TabView))
+	}, tabview.PainterOpt(s.p.TabView), tabview.OnSelect(a.consoleTabSelected))
 	return primitives.VBox(header, primitives.Expanded(tabs)).CrossAlign(primitives.CrossAxisStretch)
 }
 
@@ -79,15 +79,6 @@ func (a *App) kvTab(rows func() []kvRow, editLabel string) widget.Widget {
 	return primitives.VBox(bar, primitives.Expanded(table)).CrossAlign(primitives.CrossAxisStretch)
 }
 
-func (a *App) vmConsoleTab() widget.Widget {
-	s, sg := a.st, a.sig
-	start := s.primaryBtn("Start VM", a.startSelected, buttonDisabled(sg.offStart))
-	body := s.card("Console",
-		s.kv("Display", sg.vmDisplay), s.kv("Address", sg.vmAddr), s.bound(sg.vmHint), start,
-	)
-	return s.pane(body).CrossAlign(primitives.CrossAxisStretch)
-}
-
 // --- Selection-derived data ---------------------------------------------------
 
 // applySelection recomputes everything that depends on the selected VM: toolbar
@@ -100,6 +91,7 @@ func (a *App) applySelection() {
 		a.hwRows, a.optRows = nil, nil
 		a.mu.Unlock()
 		sg.vmTitle.Set("No VM selected")
+		a.consoleUpdate(model.VM{}, model.Status{}, false)
 		for _, f := range []state.Signal[bool]{sg.offStart, sg.offShutdown, sg.offStop, sg.offReset, sg.offPause, sg.offClone, sg.offDelete} {
 			f.Set(true)
 		}
@@ -134,6 +126,7 @@ func (a *App) applySelection() {
 	addr, hint := consoleInfo(vm)
 	sg.vmAddr.Set(addr)
 	sg.vmHint.Set(hint)
+	a.consoleUpdate(vm, st, true)
 
 	a.mu.Lock()
 	a.hwRows, a.optRows = hardwareRows(vm), optionRows(vm)
@@ -161,10 +154,12 @@ func consoleInfo(vm model.VM) (addr, hint string) {
 	case "vnc":
 		port := vncPort(vm.VNCPort)
 		return fmt.Sprintf("127.0.0.1:%d", port), "Connect any VNC client (TigerVNC, RealVNC, Remmina) to the address above."
+	case "embedded":
+		return "-", "The VM screen is shown in the Console tab."
 	case "sdl", "gtk":
 		return "-", "QEMU opens its own " + strings.ToUpper(vm.Display) + " window when the VM starts."
 	default:
-		return "-", "This VM runs headless: edit its options to enable SDL, GTK or VNC."
+		return "-", "This VM runs headless: edit its options to enable Embedded, SDL, GTK or VNC."
 	}
 }
 

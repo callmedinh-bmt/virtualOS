@@ -12,7 +12,7 @@ import (
 	"github.com/gogpu/ui/theme/devtools"
 	"github.com/gogpu/ui/widget"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // nodeData is the payload of a tree node: the VM state drives the status dot.

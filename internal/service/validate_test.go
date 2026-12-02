@@ -9,8 +9,8 @@ import (
 
 	"pgregory.net/rapid"
 
-	"virtualos/internal/model"
-	"virtualos/internal/qemu"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/qemu"
 )
 
 func okVM() model.VM {

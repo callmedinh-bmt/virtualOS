@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 func TestNewRequiresDeps(t *testing.T) {

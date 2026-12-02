@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // Sentinel errors for the UI to branch on with errors.Is.
@@ -150,6 +150,9 @@ func (s *Service) GetVM(id int) (model.VM, error) {
 // VMStatus returns live status.
 func (s *Service) VMStatus(id int) model.Status { return s.d.Backend.Status(id) }
 
+// ConsoleAddr is read-only: it asks the backend for the loopback VNC address and records no Task.
+func (s *Service) ConsoleAddr(id int) (string, error) { return s.d.Backend.ConsoleAddr(id) }
+
 // Host samples the host.
 func (s *Service) Host() (model.HostInfo, error) {
 	info, err := s.d.Host.Sample()
@@ -163,6 +166,19 @@ func (s *Service) Host() (model.HostInfo, error) {
 func (s *Service) Tasks(limit int) []model.Task { return s.tasks.list(limit) }
 
 // --- QEMU ---
+
+// QEMUInfo reports where QEMU was found.
+func (s *Service) QEMUInfo() model.QEMUInfo { return s.d.Backend.Info() }
+
+// AppPaths lists app directories; layout matches internal/config.
+func (s *Service) AppPaths() model.AppPaths {
+	return model.AppPaths{
+		DataDir:  s.d.DataDir,
+		DisksDir: s.disksDir(),
+		VMsDir:   filepath.Join(s.d.DataDir, "vms"),
+		LogFile:  filepath.Join(s.d.DataDir, "logs", "virtualos.log"),
+	}
+}
 
 // QEMUInstalled reports whether QEMU is usable.
 func (s *Service) QEMUInstalled() bool { return s.d.Backend.Installed() }

@@ -4,9 +4,9 @@ package main
 import (
 	"os"
 
-	"virtualos/internal/config"
-	"virtualos/internal/logx"
-	"virtualos/internal/ui"
+	"github.com/callmedinh-bmt/virtualOS/internal/config"
+	"github.com/callmedinh-bmt/virtualOS/internal/logx"
+	"github.com/callmedinh-bmt/virtualOS/internal/ui"
 
 	_ "github.com/gogpu/gg/gpu" // GPU-accelerated 2D rendering; kept out of internal/ui so headless rendering works
 )

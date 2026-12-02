@@ -6,7 +6,7 @@ import (
 
 	"pgregory.net/rapid"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // nasty holds strings that try to break out of a QEMU option string or look like flags.
@@ -203,7 +203,7 @@ func TestBuildArgsTable(t *testing.T) {
 		{"explicit tcg", func(v *model.VM) { v.Accel = "tcg" }, "windows", []string{"-machine", "q35,accel=tcg"}, "whpx"},
 		{"smp", func(v *model.VM) { v.Sockets, v.Cores = 2, 4 }, "linux", []string{"-smp", "8,sockets=2,cores=4"}, ""},
 		{"no nic", func(v *model.VM) { v.NICs = nil }, "linux", []string{"-nic", "none"}, ""},
-		{"vnc", func(v *model.VM) { v.Display, v.VNCPort = "vnc", 5905 }, "linux", []string{"-vnc", ":5"}, ""},
+		{"vnc", func(v *model.VM) { v.Display, v.VNCPort = "vnc", 5905 }, "linux", []string{"-vnc", "127.0.0.1:5"}, ""},
 		{"display none", func(v *model.VM) { v.Display = "none" }, "linux", []string{"-display", "none"}, "usb-tablet"},
 		{"iso boot order", func(v *model.VM) { v.ISO = "/iso/a.iso" }, "linux", []string{"-boot", "order=dc"}, ""},
 		{"no iso boot order", func(v *model.VM) {}, "linux", []string{"-boot", "order=c"}, "-cdrom"},

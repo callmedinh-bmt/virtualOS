@@ -13,7 +13,7 @@ import (
 
 	"pgregory.net/rapid"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 func newStore(t *testing.T) (*JSONStore, string) {

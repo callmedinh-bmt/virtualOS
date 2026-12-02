@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // Task status values.

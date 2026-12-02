@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 var _ model.Backend = (*Backend)(nil)
@@ -46,6 +46,8 @@ type Options struct {
 	Now        func() time.Time    // default time.Now
 	HTTPClient *http.Client        // default: plain client (timeouts come from contexts)
 	FreePort   func() (int, error) // default: ask the OS for a free loopback port
+	// PortFree reports whether a loopback TCP port can be bound; default: try to listen on it.
+	PortFree func(port int) bool
 }
 
 // vmEntry is the runtime record of one VM process; all fields are guarded by Backend.mu
@@ -58,6 +60,7 @@ type vmEntry struct {
 	errMsg        string
 	qmp           QMPEndpoint
 	stopRequested bool
+	vnc           string // loopback "127.0.0.1:port" of the VNC display; empty if none or exited
 	done          chan struct{}
 	exitErr       error
 }
@@ -81,6 +84,7 @@ type Backend struct {
 	now     func() time.Time
 	http    *http.Client
 	port    func() (int, error)
+	portOK  func(port int) bool
 
 	mu  sync.Mutex
 	vms map[int]*vmEntry
@@ -89,7 +93,7 @@ type Backend struct {
 // New creates a Backend.
 func New(opts Options) *Backend {
 	b := &Backend{dataDir: opts.DataDir, qemuDir: opts.QEMUDir, runner: opts.Runner, goos: opts.GOOS,
-		now: opts.Now, http: opts.HTTPClient, port: opts.FreePort, vms: map[int]*vmEntry{}}
+		now: opts.Now, http: opts.HTTPClient, port: opts.FreePort, portOK: opts.PortFree, vms: map[int]*vmEntry{}}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -109,6 +113,9 @@ func New(opts Options) *Backend {
 	if b.port == nil {
 		b.port = freeLoopbackPort
 	}
+	if b.portOK == nil {
+		b.portOK = loopbackPortFree
+	}
 	b.loc = newLocator(b.goos, b.qemuDir)
 	return b
 }
@@ -122,6 +129,37 @@ func freeLoopbackPort() (int, error) {
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
+// loopbackPortFree probes by binding then releasing, the same check QEMU's own bind will face.
+func loopbackPortFree(port int) bool {
+	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	return true
+}
+
+// pickVNCPort claims a free port in vncBasePort..vncMaxPort for e. It runs under b.mu so two
+// concurrent Starts cannot choose the same port before QEMU has bound it.
+func (b *Backend) pickVNCPort(e *vmEntry) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	taken := map[string]bool{}
+	for _, o := range b.vms {
+		if o.vnc != "" {
+			taken[o.vnc] = true
+		}
+	}
+	for p := vncBasePort; p <= vncMaxPort; p++ {
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p))
+		if !taken[addr] && b.portOK(p) {
+			e.vnc = addr
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no free VNC port in %d-%d on 127.0.0.1", vncBasePort, vncMaxPort)
+}
+
 func isActive(s model.State) bool {
 	return s == model.StateStarting || s == model.StateRunning || s == model.StatePaused || s == model.StateStopping
 }
@@ -133,6 +171,24 @@ func (b *Backend) Installed() bool {
 	}
 	_, err := b.loc.find("qemu-img")
 	return err == nil
+}
+
+// Info reports where the QEMU binaries were resolved from. Source follows the
+// qemu-system binary; qemu-img missing counts as not installed.
+func (b *Backend) Info() model.QEMUInfo {
+	info := model.QEMUInfo{Source: "missing", Dir: b.qemuDir}
+	sys, src, err := b.loc.findWithSource("qemu-system-x86_64")
+	if err != nil {
+		info.ImgPath, _, _ = b.loc.findWithSource("qemu-img")
+		return info
+	}
+	info.SystemPath = sys
+	img, _, imgErr := b.loc.findWithSource("qemu-img")
+	if imgErr != nil {
+		return info
+	}
+	info.ImgPath, info.Installed, info.Source = img, true, src
+	return info
 }
 
 // Version returns the first line of "qemu-system-x86_64 --version".
@@ -221,6 +277,16 @@ func (b *Backend) launch(ctx context.Context, vm model.VM, e *vmEntry) error {
 		return err
 	}
 	in := ArgsInput{VM: vm, GOOS: b.goos, QMP: ep, PidFile: filepath.Join(vmDir, "qemu.pid")}
+	switch vm.Display {
+	case "embedded":
+		if in.VNCPort, err = b.pickVNCPort(e); err != nil {
+			return err
+		}
+	case "vnc":
+		b.mu.Lock()
+		e.vnc = net.JoinHostPort("127.0.0.1", strconv.Itoa(vm.VNCPort))
+		b.mu.Unlock()
+	}
 	if vm.BIOS == "uefi" {
 		if in.FirmwareCode, in.FirmwareVars, err = b.prepareFirmware(bin, vm.Arch, vmDir); err != nil {
 			return err
@@ -316,6 +382,7 @@ func (b *Backend) watch(id int, e *vmEntry, proc Process) {
 	err := proc.Wait()
 	b.mu.Lock()
 	e.exitErr = err
+	e.vnc = "" // the port is free again once QEMU is gone
 	switch {
 	case e.state == model.StateError:
 	case err != nil && !e.stopRequested:
@@ -340,6 +407,7 @@ func (b *Backend) watch(id int, e *vmEntry, proc Process) {
 func (b *Backend) fail(e *vmEntry, cause error) {
 	b.mu.Lock()
 	e.state, e.errMsg, e.stopRequested = model.StateError, cause.Error(), true
+	e.vnc = ""
 	proc := e.proc
 	b.mu.Unlock()
 	if proc != nil {
@@ -421,6 +489,20 @@ func (b *Backend) require(id int, want ...model.State) (vmView, error) {
 		}
 	}
 	return vmView{}, fmt.Errorf("vm %d: %w", id, ErrNotRunning)
+}
+
+// ConsoleAddr returns the loopback "host:port" of the VM's VNC server (Display embedded or vnc).
+func (b *Backend) ConsoleAddr(id int) (string, error) {
+	if _, err := b.require(id, model.StateRunning, model.StatePaused, model.StateStopping); err != nil {
+		return "", err
+	}
+	b.mu.Lock()
+	addr := b.vms[id].vnc
+	b.mu.Unlock()
+	if addr == "" {
+		return "", fmt.Errorf("vm %d: VM has no VNC display", id)
+	}
+	return addr, nil
 }
 
 // Stop requests ACPI shutdown, or kills the process when force is set.

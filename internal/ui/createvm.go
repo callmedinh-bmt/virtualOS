@@ -17,7 +17,7 @@ import (
 	"github.com/gogpu/ui/state"
 	"github.com/gogpu/ui/widget"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // Allowed values for each dropdown; the first entry is the default.
@@ -27,7 +27,9 @@ var (
 	choiceBIOS    = []string{"seabios", "uefi"}
 	choiceArch    = []string{"x86_64", "aarch64"}
 	choiceAccel   = []string{"auto", "whpx", "kvm", "hvf", "tcg"}
-	choiceDisplay = []string{"sdl", "gtk", "vnc", "none"}
+	choiceDisplay = []string{"embedded", "sdl", "gtk", "vnc", "none"}
+	// displayLabels are the dropdown captions, index-aligned with choiceDisplay.
+	displayLabels = []string{"Embedded (in app)", "SDL", "GTK", "VNC", "None"}
 	choiceBus     = []string{"virtio", "sata", "ide"}
 	choiceNIC     = []string{"virtio-net-pci", "e1000", "rtl8139"}
 )
@@ -262,8 +264,8 @@ func (a *App) stepGeneral(f *vmForm) widget.Widget {
 func (a *App) stepOS(f *vmForm) widget.Widget {
 	return primitives.VBox(
 		a.field("Guest OS type", a.choice(choiceOS, f.os)),
-		a.field("ISO image", a.input(f.iso, "path to .iso (optional)")),
-		a.st.muted("Leave the ISO empty to boot from the disk only."),
+		a.field("ISO image", a.isoField(f.iso)),
+		a.st.muted("Browse for an .iso, or type/paste a path. Leave empty to boot from the disk only."),
 	).Gap(10)
 }
 
@@ -273,7 +275,7 @@ func (a *App) stepSystem(f *vmForm) widget.Widget {
 		a.field("Machine", a.choice(choiceMachine, f.machine)),
 		a.field("BIOS", a.choice(choiceBIOS, f.bios)),
 		a.field("Accelerator", a.choice(choiceAccel, f.accel)),
-		a.field("Display", a.choice(choiceDisplay, f.display)),
+		a.field("Display", a.choice(displayLabels, f.display)),
 		a.field("VNC port", a.input(f.vnc, "used when display is vnc")),
 	).Gap(8)
 }
@@ -362,8 +364,8 @@ func (a *App) openEditVM(vm model.VM) {
 		a.field("Memory", a.slide(f.mem, 256, 32768, 256, unitFmt("MiB"))),
 		a.field("Sockets", a.slide(f.sockets, 1, 4, 1, unitFmt(""))),
 		a.field("Cores", a.slide(f.cores, 1, 32, 1, unitFmt(""))),
-		a.field("ISO image", a.input(f.iso, "path to .iso (optional)")),
-		a.field("Display", a.choice(choiceDisplay, f.display)),
+		a.field("ISO image", a.isoField(f.iso)),
+		a.field("Display", a.choice(displayLabels, f.display)),
 		a.field("VNC port", a.input(f.vnc, "used when display is vnc")),
 		a.field("Port forwards", a.input(f.fwd, "tcp::2222-:22")),
 		a.field("Notes", a.input(f.notes, "")),

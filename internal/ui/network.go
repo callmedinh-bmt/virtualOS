@@ -8,7 +8,7 @@ import (
 	"github.com/gogpu/ui/primitives"
 	"github.com/gogpu/ui/widget"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // hostFwd is a parsed QEMU hostfwd rule "proto:hostaddr:hostport-guestaddr:guestport".

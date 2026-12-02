@@ -8,6 +8,16 @@ import (
 	"github.com/gogpu/ui/widget"
 )
 
+// Layout of the dock around the Tasks panel and the sidebar.
+const (
+	tasksHeight     float32 = 180 // default Tasks panel height
+	minTasksHeight  float32 = 90  // header plus a couple of rows
+	maxTasksShare   float32 = 0.4 // never taller than 40% of the area
+	sidebarWidth    float32 = 250 // resource tree width
+	minSidebarWidth float32 = 160
+	minContentWidth float32 = 420 // right-hand views stay usable
+)
+
 // taskStatusColor colours the Status column of the task log.
 func taskStatusColor(s *styles, v string) widget.Color { return s.taskColor(v) }
 

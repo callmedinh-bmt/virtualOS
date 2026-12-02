@@ -31,7 +31,9 @@ type ExecRunner struct{}
 
 // Output implements Runner.
 func (ExecRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...)
+	hideWindow(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return out, fmt.Errorf("run %s %s: %w: %s", name, strings.Join(args, " "), err, tail(out, 512))
 	}
@@ -43,6 +45,7 @@ func (ExecRunner) Start(name string, args ...string) (Process, error) {
 	// Deliberately exec.Command, not CommandContext: the VM must keep running
 	// after the request that started it is done.
 	cmd := exec.Command(name, args...)
+	noConsole(cmd)
 	buf := &tailBuffer{max: 4096}
 	// Keep QEMU's stderr tail so a failed launch can be explained to the user.
 	cmd.Stderr = buf

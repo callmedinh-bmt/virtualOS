@@ -12,7 +12,7 @@ import (
 	"github.com/gogpu/ui/theme/devtools"
 	"github.com/gogpu/ui/widget"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // Font sizes are kept small and uniform: Proxmox favours information density.

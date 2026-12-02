@@ -15,7 +15,6 @@ import (
 
 	"github.com/gogpu/gogpu"
 	"github.com/gogpu/ui/app"
-	"github.com/gogpu/ui/core/splitview"
 	"github.com/gogpu/ui/desktop"
 	"github.com/gogpu/ui/event"
 	"github.com/gogpu/ui/geometry"
@@ -23,7 +22,7 @@ import (
 	"github.com/gogpu/ui/state"
 	"github.com/gogpu/ui/widget"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // Defaults used when Config leaves a field zero.
@@ -58,6 +57,8 @@ type Config struct {
 	ActionTimeout time.Duration // per-action timeout (default 2m)
 	Title         string
 	Width, Height int
+	FilePicker    FilePicker              // native file dialog; nil = ZenityPicker (tests inject a fake)
+	OpenFolder    func(path string) error // reveal a folder in the OS file manager; nil = default
 }
 
 // App is the UI controller: it owns cached service data, signals and widgets.
@@ -84,6 +85,8 @@ type App struct {
 	snapsVM    int
 	qemuOK     bool
 	qemuVer    string
+	qemuInfo   model.QEMUInfo
+	appPaths   model.AppPaths
 	selected   string
 	vmSortKey  string
 	vmSortAsc  bool
@@ -100,6 +103,7 @@ type App struct {
 
 	refreshing atomic.Bool
 	installing atomic.Bool
+	picking    atomic.Bool
 	busy       atomic.Int32
 
 	// UI-thread work queue; drained from the frame callback.
@@ -113,12 +117,19 @@ type App struct {
 	views   *switcher
 	banner  *switcher
 	sidebar *sidebar
+	console *consoleCtl // VNC session of the Console tab
 }
 
 // New builds the widget tree and caches; call Root to obtain it and Start to begin refreshing.
 func New(cfg Config) *App {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
+	}
+	if cfg.FilePicker == nil {
+		cfg.FilePicker = ZenityPicker
+	}
+	if cfg.OpenFolder == nil {
+		cfg.OpenFolder = openFolder
 	}
 	a := &App{
 		svc: cfg.Service, log: cfg.Logger.With("module", "ui"), redraw: cfg.Redraw, cfg: cfg,
@@ -175,18 +186,14 @@ func (a *App) Root() widget.Widget {
 	left := a.buildSidebar()
 	a.views = newSwitcher(a.newHostTabs("Datacenter"), a.newHostTabs("Node"), a.newVMView())
 
-	cols := splitview.New(
-		splitview.First(left), splitview.Second(a.views),
-		splitview.OrientationOpt(splitview.Horizontal), splitview.FixedFirst(250),
-		splitview.MinFirst(160), splitview.MinSecond(420), splitview.DividerWidth(2),
-		splitview.PainterOpt(a.st.p.SplitView),
-	)
-	rows := splitview.New(
-		splitview.First(cols), splitview.Second(a.buildTasks()),
-		splitview.OrientationOpt(splitview.Vertical), splitview.InitialRatio(0.7),
-		splitview.MinFirst(220), splitview.MinSecond(90), splitview.DividerWidth(2),
-		splitview.PainterOpt(a.st.p.SplitView),
-	)
+	// Not splitview: its drag recognizer claims every press inside it, so a tab
+	// click plus slight movement rewrote the ratio and blew the Tasks panel up.
+	cols := newDock(a.views, left, false, a.st.cs.Border, func(total float32) float32 {
+		return clampDock(sidebarWidth, minSidebarWidth, total-minContentWidth)
+	})
+	rows := newDock(cols, a.buildTasks(), true, a.st.cs.Border, func(total float32) float32 {
+		return clampDock(tasksHeight, minTasksHeight, total*maxTasksShare)
+	})
 	probe := &ctxProbe{onMount: a.setUICtx}
 	probe.SetVisible(true)
 	return primitives.VBox(toolbar, a.banner, primitives.Expanded(rows), probe).
@@ -425,6 +432,7 @@ func (a *App) refresh() {
 		ver = v
 	}
 	errMsg := joinErrors(vmErr, hostErr)
+	a.applySettings(a.svc.QEMUInfo(), a.svc.AppPaths(), ver)
 
 	a.mu.Lock()
 	if vmErr == nil {
@@ -623,6 +631,120 @@ func (s *switcher) Event(ctx widget.Context, ev event.Event) bool {
 
 // Children lists every view so each one is mounted (signal bindings active).
 func (s *switcher) Children() []widget.Widget { return s.kids }
+
+// dockWidget lays out main (fills the rest) and side (fixed size from sizeFn,
+// placed at the bottom when vertical, else on the left) with a 1px divider.
+// Unlike splitview it has no drag handling, so the side size can only come from sizeFn.
+type dockWidget struct {
+	widget.WidgetBase
+	main, side widget.Widget
+	vertical   bool
+	line       widget.Color
+	sizeFn     func(total float32) float32
+}
+
+const dockDivider float32 = 1
+
+func newDock(main, side widget.Widget, vertical bool, line widget.Color, sizeFn func(float32) float32) *dockWidget {
+	d := &dockWidget{main: main, side: side, vertical: vertical, line: line, sizeFn: sizeFn}
+	d.SetVisible(true)
+	d.SetEnabled(true)
+	for _, k := range []widget.Widget{main, side} {
+		if ps, ok := k.(interface{ SetParent(widget.Widget) }); ok {
+			ps.SetParent(d)
+		}
+	}
+	return d
+}
+
+// clampDock keeps v within [lo, hi]; lo wins when the window is too small for both.
+func clampDock(v, lo, hi float32) float32 {
+	return max(lo, min(v, hi))
+}
+
+// Layout gives the side widget a bounded size and the main widget everything else,
+// so tab content can never push the side panel bigger.
+func (d *dockWidget) Layout(ctx widget.Context, c geometry.Constraints) geometry.Size {
+	size := c.Biggest()
+	total := size.Width
+	if d.vertical {
+		total = size.Height
+	}
+	side := d.sizeFn(total)
+	mainSize := max(total-side-dockDivider, 0)
+	var mainRect, sideRect geometry.Rect
+	if d.vertical {
+		mainRect = geometry.NewRect(0, 0, size.Width, mainSize)
+		sideRect = geometry.NewRect(0, mainSize+dockDivider, size.Width, side)
+	} else {
+		sideRect = geometry.NewRect(0, 0, side, size.Height)
+		mainRect = geometry.NewRect(side+dockDivider, 0, mainSize, size.Height)
+	}
+	for _, p := range []struct {
+		w widget.Widget
+		r geometry.Rect
+	}{{d.main, mainRect}, {d.side, sideRect}} {
+		widget.LayoutChild(p.w, ctx, geometry.Tight(p.r.Size()))
+		if bs, ok := p.w.(interface{ SetBounds(geometry.Rect) }); ok {
+			bs.SetBounds(p.r)
+		}
+	}
+	return size
+}
+
+// Draw paints both children in local coordinates plus the divider line.
+func (d *dockWidget) Draw(ctx widget.Context, canvas widget.Canvas) {
+	b := d.Bounds()
+	if b.IsEmpty() {
+		return
+	}
+	canvas.PushTransform(b.Min)
+	for _, k := range []widget.Widget{d.main, d.side} {
+		widget.StampScreenOrigin(k, canvas)
+		widget.DrawChild(k, ctx, canvas)
+	}
+	if d.vertical {
+		canvas.DrawRect(geometry.NewRect(0, childBounds(d.main).Max.Y, b.Width(), dockDivider), d.line)
+	} else {
+		canvas.DrawRect(geometry.NewRect(childBounds(d.side).Max.X, 0, dockDivider, b.Height()), d.line)
+	}
+	canvas.PopTransform()
+}
+
+// Event routes pointer events to the child under the cursor (local coordinates)
+// and broadcasts everything else.
+func (d *dockWidget) Event(ctx widget.Context, ev event.Event) bool {
+	var pos *geometry.Point
+	switch e := ev.(type) {
+	case *event.MouseEvent:
+		local := *e
+		local.Position = e.Position.Sub(d.Bounds().Min)
+		pos, ev = &local.Position, &local
+	case *event.WheelEvent:
+		local := *e
+		local.Position = e.Position.Sub(d.Bounds().Min)
+		pos, ev = &local.Position, &local
+	}
+	for _, k := range []widget.Widget{d.side, d.main} {
+		if pos != nil && !childBounds(k).Contains(*pos) {
+			continue
+		}
+		if k.Event(ctx, ev) {
+			return true
+		}
+	}
+	return false
+}
+
+// childBounds reads the bounds a child was given in Layout (zero if it has none).
+func childBounds(w widget.Widget) geometry.Rect {
+	if bg, ok := w.(interface{ Bounds() geometry.Rect }); ok {
+		return bg.Bounds()
+	}
+	return geometry.Rect{}
+}
+
+func (d *dockWidget) Children() []widget.Widget { return []widget.Widget{d.main, d.side} }
 
 // ctxProbe is a zero-size widget that captures the window context when mounted,
 // which dialogs need in order to open as overlays from queued work.

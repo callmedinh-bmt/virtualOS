@@ -46,7 +46,7 @@ type VM struct {
 	BIOS        string    `json:"bios"`    // seabios | uefi
 	Machine     string    `json:"machine"` // q35 | pc
 	Accel       string    `json:"accel"`   // auto | whpx | kvm | hvf | tcg
-	Display     string    `json:"display"` // sdl | gtk | vnc | none
+	Display     string    `json:"display"` // embedded | sdl | gtk | vnc | none (embedded = shown inside the app via a loopback VNC)
 	VNCPort     int       `json:"vncPort"` // used when Display == vnc (5900+N)
 	ISO         string    `json:"iso"`     // optional boot CD image path
 	Disks       []Disk    `json:"disks"`
@@ -97,6 +97,23 @@ type Task struct {
 	Message string
 }
 
+// QEMUInfo describes where the app found (or would install) QEMU.
+type QEMUInfo struct {
+	Installed  bool
+	Source     string // "app" (QEMUDir) | "path" (PATH) | "default" (OS default dir) | "missing"
+	Dir        string // app-managed QEMU directory (VIRTUALOS_QEMU_DIR); install target
+	SystemPath string // resolved qemu-system-<arch> binary, empty if missing
+	ImgPath    string // resolved qemu-img binary, empty if missing
+}
+
+// AppPaths lists the directories the app reads and writes, for the Settings tab.
+type AppPaths struct {
+	DataDir  string
+	DisksDir string
+	VMsDir   string
+	LogFile  string
+}
+
 // Store persists VM configurations. Implementations must be safe for concurrent use.
 type Store interface {
 	List() ([]VM, error)
@@ -110,6 +127,8 @@ type Store interface {
 type Backend interface {
 	// Installed reports whether qemu-system and qemu-img are usable.
 	Installed() bool
+	// Info reports where the binaries were resolved from.
+	Info() QEMUInfo
 	Version(ctx context.Context) (string, error)
 	// Install downloads/installs QEMU; progress receives human-readable lines.
 	Install(ctx context.Context, progress func(string)) error
@@ -121,6 +140,9 @@ type Backend interface {
 	Resume(ctx context.Context, id int) error
 	Reset(ctx context.Context, id int) error
 	Status(id int) Status
+	// ConsoleAddr returns the loopback "host:port" of the VM's VNC server while it runs
+	// (Display == embedded or vnc); an error if the VM is not running or has no VNC display.
+	ConsoleAddr(id int) (string, error)
 
 	CreateDisk(ctx context.Context, path string, sizeGB int) error
 	ListSnapshots(ctx context.Context, vm VM) ([]Snapshot, error)
@@ -152,6 +174,8 @@ type Service interface {
 	ResumeVM(ctx context.Context, id int) error
 	ResetVM(ctx context.Context, id int) error
 	VMStatus(id int) Status
+	// ConsoleAddr: see Backend.ConsoleAddr.
+	ConsoleAddr(id int) (string, error)
 
 	ListSnapshots(ctx context.Context, id int) ([]Snapshot, error)
 	CreateSnapshot(ctx context.Context, id int, name string) error
@@ -162,6 +186,8 @@ type Service interface {
 	Tasks(limit int) []Task
 
 	QEMUInstalled() bool
+	QEMUInfo() QEMUInfo
+	AppPaths() AppPaths
 	QEMUVersion(ctx context.Context) (string, error)
 	InstallQEMU(ctx context.Context, progress func(string)) error
 }

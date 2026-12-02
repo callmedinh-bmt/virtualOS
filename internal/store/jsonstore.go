@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // ErrNotFound is returned by Get and Delete for an unknown VM ID.

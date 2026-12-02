@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // ---- fakes ----

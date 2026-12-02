@@ -12,7 +12,7 @@ import (
 	"github.com/gogpu/ui/state"
 	"github.com/gogpu/ui/widget"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 const (
@@ -44,6 +44,10 @@ type signals struct {
 	snapMsg state.Signal[string]
 	snapSel state.Signal[int]
 	offSnap state.Signal[bool] // Rollback/Delete need a selected snapshot
+
+	// Settings tab.
+	setSource, setQEMUDir, setSystem, setImg, setVer state.Signal[string]
+	setData, setDisks, setVMs, setLog                state.Signal[string]
 }
 
 func newSignals() *signals {
@@ -60,6 +64,8 @@ func newSignals() *signals {
 		offStart: flag(), offShutdown: flag(), offStop: flag(), offReset: flag(), offPause: flag(),
 		offClone: flag(), offDelete: flag(), pauseLabel: state.NewSignal("Pause"),
 		snapMsg: state.NewSignal(loadingText), snapSel: state.NewSignal(-1), offSnap: flag(),
+		setSource: str(), setQEMUDir: str(), setSystem: str(), setImg: str(), setVer: str(),
+		setData: str(), setDisks: str(), setVMs: str(), setLog: str(),
 	}
 }
 
@@ -73,6 +79,7 @@ func (a *App) newHostTabs(title string) widget.Widget {
 		{Label: "Virtual Machines", Content: a.newVMList()},
 		{Label: "Storage", Content: a.newStorageView()},
 		{Label: "Network", Content: a.newNetworkView()},
+		{Label: "Settings", Content: a.newSettingsView()},
 	}, tabview.PainterOpt(a.st.p.TabView))
 }
 

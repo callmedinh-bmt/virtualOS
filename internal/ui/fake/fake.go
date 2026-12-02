@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // Compile-time proof that Service satisfies the facade the UI depends on.
@@ -85,6 +87,7 @@ type Service struct {
 	latency     time.Duration
 	transition  time.Duration
 	installStep time.Duration
+	consoles    map[int]*rfbServer // loopback test-pattern VNC servers, started lazily
 }
 
 // New builds a fake service pre-filled with three demo VMs unless WithoutSeed is given.
@@ -94,6 +97,7 @@ func New(opts ...Option) *Service {
 		installed:   true,
 		seed:        true,
 		faults:      map[string]error{},
+		consoles:    map[int]*rfbServer{},
 		cpu:         20,
 		rng:         rand.New(rand.NewPCG(1, 2)),
 		now:         time.Now,
@@ -130,7 +134,7 @@ func (s *Service) seedData() {
 		}
 	}
 	a, _ := s.insert(mk("ubuntu-server", "linux", 4096, 4, "vnc", 5901, 32))
-	b, _ := s.insert(mk("win11-dev", "windows", 8192, 4, "sdl", 0, 64))
+	b, _ := s.insert(mk("win11-dev", "windows", 8192, 4, "embedded", 0, 64))
 	c, _ := s.insert(mk("debian-test", "linux", 2048, 2, "none", 0, 16))
 	// Distinct host ports so the Network tab does not show colliding forwards.
 	s.vms[b.ID].vm.NICs[0].HostFwd = []string{"tcp::2223-:22", "tcp::3389-:3389"}
@@ -358,6 +362,52 @@ func (s *Service) DeleteVM(ctx context.Context, id int, purgeDisks bool) error {
 		delete(s.vms, id)
 		return nil
 	})
+}
+
+// ConsoleAddr returns the address of a local test-pattern VNC server for a
+// running VM with an embedded or vnc display, mimicking the real backend.
+func (s *Service) ConsoleAddr(id int) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.faults["ConsoleAddr"]; err != nil {
+		return "", err
+	}
+	r, err := s.get(id)
+	if err != nil {
+		return "", err
+	}
+	if r.state != model.StateRunning && r.state != model.StatePaused {
+		s.closeConsoleLocked(id)
+		return "", fmt.Errorf("%w: VM %d is not running", ErrState, id)
+	}
+	if r.vm.Display != "embedded" && r.vm.Display != "vnc" {
+		return "", fmt.Errorf("%w: VM %d has no VNC display (display is %q)", ErrInvalid, id, r.vm.Display)
+	}
+	if srv, ok := s.consoles[id]; ok {
+		return srv.Addr(), nil
+	}
+	srv, err := newRFBServer(r.vm.Name)
+	if err != nil {
+		return "", err
+	}
+	s.consoles[id] = srv
+	return srv.Addr(), nil
+}
+
+func (s *Service) closeConsoleLocked(id int) {
+	if srv, ok := s.consoles[id]; ok {
+		_ = srv.Close()
+		delete(s.consoles, id)
+	}
+}
+
+// Close stops every test VNC server started by ConsoleAddr.
+func (s *Service) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.consoles {
+		s.closeConsoleLocked(id)
+	}
 }
 
 // StartVM boots a stopped VM.
@@ -598,6 +648,27 @@ func (s *Service) Tasks(limit int) []model.Task {
 
 // QEMUInstalled reports the simulated install state.
 func (s *Service) QEMUInstalled() bool { return s.QEMUInstalledFlag() }
+
+// QEMUInfo reports a simulated QEMU location consistent with the installed flag.
+func (s *Service) QEMUInfo() model.QEMUInfo {
+	dir := filepath.Join(os.TempDir(), "virtualos-fake", "qemu")
+	if !s.QEMUInstalledFlag() {
+		return model.QEMUInfo{Source: "missing", Dir: dir}
+	}
+	return model.QEMUInfo{
+		Installed: true, Source: "app", Dir: dir,
+		SystemPath: filepath.Join(dir, "qemu-system-x86_64"), ImgPath: filepath.Join(dir, "qemu-img"),
+	}
+}
+
+// AppPaths reports simulated application folders under the OS temp dir.
+func (s *Service) AppPaths() model.AppPaths {
+	root := filepath.Join(os.TempDir(), "virtualos-fake")
+	return model.AppPaths{
+		DataDir: root, DisksDir: filepath.Join(root, "disks"), VMsDir: filepath.Join(root, "vms"),
+		LogFile: filepath.Join(root, "logs", "virtualos.log"),
+	}
+}
 
 // QEMUVersion returns a fixed version, or ErrNoQEMU when not installed.
 func (s *Service) QEMUVersion(ctx context.Context) (string, error) {

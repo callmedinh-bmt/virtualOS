@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 var errNotFound = errors.New("fake store: not found")
@@ -99,6 +99,9 @@ type fakeBackend struct {
 	onStart     func(ctx context.Context, vm model.VM)
 	lastCtx     context.Context
 	snapErr     error
+	info        *model.QEMUInfo // overrides the Info() derived from installed
+	consoleAddr string          // returned by ConsoleAddr
+	consoleErr  error           // when set, ConsoleAddr fails with it
 }
 
 func newFakeBackend() *fakeBackend {
@@ -123,7 +126,16 @@ func (b *fakeBackend) setState(id int, s model.State) {
 	b.mu.Unlock()
 }
 
-func (b *fakeBackend) Installed() bool                             { return b.installed }
+func (b *fakeBackend) Installed() bool { return b.installed }
+func (b *fakeBackend) Info() model.QEMUInfo {
+	if b.info != nil {
+		return *b.info
+	}
+	if !b.installed {
+		return model.QEMUInfo{Source: "missing", Dir: "/qemu"}
+	}
+	return model.QEMUInfo{Installed: true, Source: "app", Dir: "/qemu", SystemPath: "/qemu/sys", ImgPath: "/qemu/img"}
+}
 func (b *fakeBackend) Version(context.Context) (string, error)     { return "v", nil }
 func (b *fakeBackend) Install(context.Context, func(string)) error { return nil }
 
@@ -167,6 +179,13 @@ func (b *fakeBackend) Resume(_ context.Context, id int) error {
 func (b *fakeBackend) Reset(_ context.Context, id int) error {
 	b.rec(fmt.Sprintf("reset %d", id))
 	return nil
+}
+
+func (b *fakeBackend) ConsoleAddr(id int) (string, error) {
+	b.rec(fmt.Sprintf("consoleaddr %d", id))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.consoleAddr, b.consoleErr
 }
 
 func (b *fakeBackend) Status(id int) model.Status {

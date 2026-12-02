@@ -14,8 +14,7 @@ import (
 )
 
 const (
-	winget        = "winget"
-	wingetID      = "SoftwareFreedomConservancy.QEMU"
+	powershell    = "powershell"
 	nsisIndexURL  = "https://qemu.weilnetz.de/w64/"
 	maxInstaller  = 1 << 30 // 1 GiB cap: guards against a runaway or hostile response
 	maxIndexBytes = 2 << 20
@@ -68,18 +67,19 @@ func (b *Backend) runStep(ctx context.Context, report func(string), name string,
 	return err
 }
 
+// installWindows always installs into the app's own QEMUDir (never system-wide),
+// so the app can link to it and uninstalling the app leaves no stray QEMU behind.
 func (b *Backend) installWindows(ctx context.Context, report func(string)) error {
-	wg, err := b.loc.lookPath(winget)
-	if err == nil {
-		err = b.runStep(ctx, report, wg, "install", "-e", "--id", wingetID, "--silent",
-			"--accept-package-agreements", "--accept-source-agreements")
-		if err == nil && b.Installed() {
-			return nil
-		}
-	}
-	report(fmt.Sprintf("winget unavailable or failed (%v); downloading installer", err))
 	return b.installNSIS(ctx, report)
 }
+
+// psQuote makes s a PowerShell single-quoted literal (no variable expansion).
+// PowerShell also treats the curly quotes U+2018..U+201B as single quotes, so each is doubled too.
+func psQuote(s string) string { return "'" + psQuoteEscaper.Replace(s) + "'" }
+
+var psQuoteEscaper = strings.NewReplacer(
+	"'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019", "\u201a", "\u201a\u201a", "\u201b", "\u201b\u201b",
+)
 
 func (b *Backend) installNSIS(ctx context.Context, report func(string)) error {
 	if b.qemuDir == "" {
@@ -99,8 +99,20 @@ func (b *Backend) installNSIS(ctx context.Context, report func(string)) error {
 	if err := b.download(ctx, nsisIndexURL+name, file); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(b.qemuDir, 0o755); err != nil {
+		return fmt.Errorf("create qemu dir %s: %w", b.qemuDir, err)
+	}
 	// NSIS requires /D= to be last and unquoted.
-	return b.runStep(ctx, report, file, "/S", "/D="+b.qemuDir)
+	err = b.runStep(ctx, report, file, "/S", "/D="+b.qemuDir)
+	if err == nil && b.Installed() {
+		return nil
+	}
+	// The QEMU installer asks for admin rights even for a user-writable target;
+	// a non-elevated CreateProcess fails with "requires elevation". Retry via UAC.
+	report(fmt.Sprintf("direct install failed (%v); retrying with administrator prompt", err))
+	script := fmt.Sprintf("Start-Process -FilePath %s -ArgumentList '/S',%s -Verb RunAs -Wait",
+		psQuote(file), psQuote("/D="+b.qemuDir))
+	return b.runStep(ctx, report, powershell, "-NoProfile", "-NonInteractive", "-Command", script)
 }
 
 func (b *Backend) latestInstaller(ctx context.Context) (string, error) {

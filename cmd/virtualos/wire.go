@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"log/slog"
 
-	"virtualos/internal/config"
-	"virtualos/internal/host"
-	"virtualos/internal/model"
-	"virtualos/internal/qemu"
-	"virtualos/internal/service"
-	"virtualos/internal/store"
+	"github.com/callmedinh-bmt/virtualOS/internal/config"
+	"github.com/callmedinh-bmt/virtualOS/internal/host"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/qemu"
+	"github.com/callmedinh-bmt/virtualOS/internal/service"
+	"github.com/callmedinh-bmt/virtualOS/internal/store"
 )
 
 // newService wires the real store, QEMU backend and host monitor into the Service.

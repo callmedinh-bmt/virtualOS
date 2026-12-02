@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"virtualos/internal/model"
+	"github.com/callmedinh-bmt/virtualOS/internal/model"
 )
 
 // QMPEndpoint is where QEMU's QMP server listens: a unix socket on
@@ -30,6 +30,9 @@ type ArgsInput struct {
 	PidFile      string
 	FirmwareCode string // UEFI code image (read-only pflash); used when VM.BIOS == "uefi"
 	FirmwareVars string // per-VM writable copy of the UEFI variable store
+	// VNCPort is the loopback port (5900..5999) picked at Start for Display "embedded";
+	// ignored for other displays (Display "vnc" uses VM.VNCPort).
+	VNCPort int
 }
 
 var (
@@ -40,6 +43,12 @@ var (
 
 // maxCPUDim caps sockets and cores individually.
 const maxCPUDim = 256
+
+// VNC display N listens on TCP port vncBasePort+N; embedded VMs pick from vncBasePort..vncMaxPort.
+const (
+	vncBasePort = 5900
+	vncMaxPort  = 5999
+)
 
 // escapeOpt doubles commas: QEMU's option parser treats ",," as a literal comma,
 // so user data can never inject extra sub-options.
@@ -99,7 +108,7 @@ func ValidateVM(vm model.VM) error {
 		return fmt.Errorf("sockets and cores must be 1..%d and memory >= 1", maxCPUDim)
 	}
 	if !oneOf(vm.Machine, "", "q35", "pc") || !oneOf(vm.BIOS, "", "seabios", "uefi") ||
-		!oneOf(vm.Accel, "", "auto", "whpx", "kvm", "hvf", "tcg") || !oneOf(vm.Display, "", "sdl", "gtk", "vnc", "none") {
+		!oneOf(vm.Accel, "", "auto", "whpx", "kvm", "hvf", "tcg") || !oneOf(vm.Display, "", "embedded", "sdl", "gtk", "vnc", "none") {
 		return fmt.Errorf("invalid machine/bios/accel/display value")
 	}
 	if vm.Display == "vnc" && (vm.VNCPort < 5900 || vm.VNCPort > 65535) {
@@ -216,16 +225,22 @@ func nicArgs(nics []model.NIC) []string {
 	return a
 }
 
+// tabletArgs adds an absolute-pointer device so the mouse does not drift between host and guest.
+// q35 has no default USB controller, so a usb-tablet alone fails with "No 'usb-bus' bus found";
+// an explicit xHCI controller works on every machine type.
+var tabletArgs = []string{"-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0"}
+
+// displayArgs: vnc and embedded bind 127.0.0.1 only so the guest screen is never exposed to the network.
 func displayArgs(vm model.VM) []string {
 	switch vm.Display {
-	case "vnc":
-		return []string{"-vnc", ":" + strconv.Itoa(vm.VNCPort-5900), "-device", "usb-tablet"}
+	case "vnc", "embedded":
+		return append([]string{"-vnc", "127.0.0.1:" + strconv.Itoa(max(vm.VNCPort-vncBasePort, 0))}, tabletArgs...)
 	case "none":
 		return []string{"-display", "none"}
 	case "gtk":
-		return []string{"-display", "gtk", "-device", "usb-tablet"}
+		return append([]string{"-display", "gtk"}, tabletArgs...)
 	default:
-		return []string{"-display", "sdl", "-device", "usb-tablet"}
+		return append([]string{"-display", "sdl"}, tabletArgs...)
 	}
 }
 
@@ -233,6 +248,9 @@ func displayArgs(vm model.VM) []string {
 // be unit-tested exhaustively. Call ValidateVM first.
 func BuildArgs(in ArgsInput) []string {
 	vm := in.VM
+	if vm.Display == "embedded" {
+		vm.VNCPort = in.VNCPort
+	}
 	args := []string{
 		"-name", escapeOpt(vm.Name),
 		"-machine", machineArg(vm, in.GOOS),
