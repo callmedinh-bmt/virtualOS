@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -81,14 +82,57 @@ var psQuoteEscaper = strings.NewReplacer(
 	"'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019", "\u201a", "\u201a\u201a", "\u201b", "\u201b\u201b",
 )
 
+// maxInstallerTries bounds how many releases are attempted: upstream sometimes
+// publishes a build whose DLLs do not match (e.g. libcrypto-4 shipped while
+// libspice needs libcrypto-3), so we fall back to the previous release.
+const maxInstallerTries = 4
+
 func (b *Backend) installNSIS(ctx context.Context, report func(string)) error {
 	if b.qemuDir == "" {
 		return errors.New("VIRTUALOS_QEMU_DIR is not set; cannot choose a silent-install target")
 	}
-	name, err := b.latestInstaller(ctx)
+	names, err := b.listInstallers(ctx)
 	if err != nil {
 		return err
 	}
+	if len(names) > maxInstallerTries {
+		names = names[:maxInstallerTries]
+	}
+	var failures []string
+	for _, name := range names {
+		err := b.installOne(ctx, report, name)
+		if err == nil {
+			err = b.smokeTest(ctx)
+		}
+		if err == nil {
+			return nil
+		}
+		b.log.Warn("qemu installer unusable, trying an older release", "installer", name, "err", err)
+		report(fmt.Sprintf("%s is not usable (%v); trying an older release", name, err))
+		failures = append(failures, name+": "+err.Error())
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return fmt.Errorf("no working QEMU release found (%s)", strings.Join(failures, "; "))
+}
+
+// smokeTest runs qemu-system once: a missing DLL surfaces here, at install time,
+// instead of as an opaque "exited before QMP was ready" when a VM is started.
+func (b *Backend) smokeTest(ctx context.Context) error {
+	bin, err := b.loc.find("qemu-system-x86_64")
+	if err != nil {
+		return err
+	}
+	if _, err := b.runner.Output(ctx, bin, "--version"); err != nil {
+		return fmt.Errorf("installed QEMU does not start: %w", err)
+	}
+	return nil
+}
+
+// installOne downloads one installer and runs it silently into qemuDir,
+// replacing whatever a previous (rejected) attempt left there.
+func (b *Backend) installOne(ctx context.Context, report func(string), name string) error {
 	tmp, err := os.MkdirTemp("", "virtualos-qemu-")
 	if err != nil {
 		return fmt.Errorf("create temp dir: %w", err)
@@ -96,8 +140,12 @@ func (b *Backend) installNSIS(ctx context.Context, report func(string)) error {
 	defer os.RemoveAll(tmp)
 	file := filepath.Join(tmp, name)
 	report("downloading " + nsisIndexURL + name)
-	if err := b.download(ctx, nsisIndexURL+name, file); err != nil {
+	if err := b.download(ctx, nsisIndexURL+name, file, newDownloadReporter(name, report)); err != nil {
 		return err
+	}
+	// Stale DLLs from a rejected release must not mix with the next one.
+	if err := os.RemoveAll(b.qemuDir); err != nil {
+		return fmt.Errorf("clean qemu dir %s: %w", b.qemuDir, err)
 	}
 	if err := os.MkdirAll(b.qemuDir, 0o755); err != nil {
 		return fmt.Errorf("create qemu dir %s: %w", b.qemuDir, err)
@@ -115,28 +163,32 @@ func (b *Backend) installNSIS(ctx context.Context, report func(string)) error {
 	return b.runStep(ctx, report, powershell, "-NoProfile", "-NonInteractive", "-Command", script)
 }
 
-func (b *Backend) latestInstaller(ctx context.Context) (string, error) {
+// listInstallers returns installer file names, newest first.
+func (b *Backend) listInstallers(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexTimeout)
 	defer cancel()
 	resp, err := b.get(ctx, nsisIndexURL)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxIndexBytes))
 	if err != nil {
-		return "", fmt.Errorf("read installer index: %w", err)
+		return nil, fmt.Errorf("read installer index: %w", err)
 	}
-	best := ""
+	seen := map[string]bool{}
+	var names []string
 	for _, m := range nsisRe.FindAllString(string(body), -1) {
-		if m > best { // fixed-width date stamps sort lexically
-			best = m
+		if !seen[m] {
+			seen[m] = true
+			names = append(names, m)
 		}
 	}
-	if best == "" {
-		return "", errors.New("no qemu-w64-setup-*.exe found on the download page")
+	if len(names) == 0 {
+		return nil, errors.New("no qemu-w64-setup-*.exe found on the download page")
 	}
-	return best, nil
+	sort.Sort(sort.Reverse(sort.StringSlice(names))) // fixed-width date stamps sort lexically
+	return names, nil
 }
 
 func (b *Backend) get(ctx context.Context, url string) (*http.Response, error) {
@@ -155,7 +207,50 @@ func (b *Backend) get(ctx context.Context, url string) (*http.Response, error) {
 	return resp, nil
 }
 
-func (b *Backend) download(ctx context.Context, url, dest string) error {
+// downloadReporter turns byte counts into "NN%" lines (the UI progress bar parses
+// them), emitting one line per progressStep percent so the log is not flooded.
+type downloadReporter struct {
+	name   string
+	report func(string)
+	last   int
+}
+
+const progressStep = 5
+
+func newDownloadReporter(name string, report func(string)) *downloadReporter {
+	return &downloadReporter{name: name, report: report, last: -progressStep}
+}
+
+func (d *downloadReporter) update(done, total int64) {
+	if total <= 0 {
+		return // unknown size: no honest percentage to show
+	}
+	pct := int(min(done*100/total, 100))
+	if pct < d.last+progressStep && pct < 100 || pct == d.last {
+		return
+	}
+	d.last = pct
+	d.report(fmt.Sprintf("downloading %s: %d%% (%.1f / %.1f MB)", d.name, pct, float64(done)/(1<<20), float64(total)/(1<<20)))
+}
+
+// progressReader reports bytes as they are read.
+type progressReader struct {
+	r     io.Reader
+	done  int64
+	total int64
+	rep   *downloadReporter
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	p.done += int64(n)
+	if p.rep != nil {
+		p.rep.update(p.done, p.total)
+	}
+	return n, err
+}
+
+func (b *Backend) download(ctx context.Context, url, dest string, rep *downloadReporter) error {
 	ctx, cancel := context.WithTimeout(ctx, downloadLimit)
 	defer cancel()
 	resp, err := b.get(ctx, url)
@@ -167,7 +262,7 @@ func (b *Backend) download(ctx context.Context, url, dest string) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", dest, err)
 	}
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxInstaller+1))
+	n, copyErr := io.Copy(f, io.LimitReader(&progressReader{r: resp.Body, total: resp.ContentLength, rep: rep}, maxInstaller+1))
 	if closeErr := f.Close(); copyErr == nil {
 		copyErr = closeErr
 	}

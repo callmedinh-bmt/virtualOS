@@ -48,12 +48,23 @@ func (a *App) vmSummaryTab() widget.Widget {
 		s.bound(sg.vmMemTxt), a.usageBar(sg.vmMem, s.cs.Warning),
 	)
 	cfg := s.card("Configuration",
-		s.kv("Compute", sg.vmCompute), s.kv("Display", sg.vmDisplay), s.kv("SSH", sg.vmSSH),
+		s.kv("Compute", sg.vmCompute), s.kv("Display", sg.vmDisplay), a.sshRow(),
 	)
 	notes := s.card("Notes", s.bound(sg.vmNotes))
 	row := primitives.HBox(primitives.Expanded(status), primitives.Expanded(usage)).Gap(10)
 	content := s.pane(row, cfg, notes).CrossAlign(primitives.CrossAxisStretch)
 	return scrollview.New(content, scrollview.PainterOpt(s.p.Scrollbar))
+}
+
+// sshRow is the SSH line plus a button that puts the command on the clipboard (the text itself is not selectable).
+func (a *App) sshRow() widget.Widget {
+	copyBtn := a.st.btn("Copy", func() {
+		// Only a real command is copied, never the "No SSH forward" hint.
+		if cmd := a.sig.vmSSH.Get(); strings.HasPrefix(cmd, "ssh ") {
+			widget.ClipboardWrite(cmd)
+		}
+	})
+	return primitives.HBox(a.st.kv("SSH", a.sig.vmSSH), copyBtn).Gap(8).CrossAlign(primitives.CrossAxisCenter)
 }
 
 // kvTab shows a two-column read-only table with an Edit button (plus optional extra buttons) above it.

@@ -20,7 +20,7 @@ func TestResolveDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.DataDir != filepath.Join(base, "VirtualOS") || c.QEMUDir != filepath.Join(c.DataDir, "qemu") || c.LogLevel != "info" {
+	if c.DataDir != filepath.Join(base, "data") || c.QEMUDir != filepath.Join(c.DataDir, "qemu") || c.LogLevel != "info" {
 		t.Fatalf("cfg = %+v", c)
 	}
 	if c.VMsDir() != filepath.Join(c.DataDir, "vms") || c.DisksDir() != filepath.Join(c.DataDir, "disks") ||
@@ -33,7 +33,7 @@ func TestResolveEnvOverrides(t *testing.T) {
 	data, q := t.TempDir(), t.TempDir()
 	c, err := Resolve(env(map[string]string{EnvDataDir: data, EnvQEMUDir: q, EnvLogLevel: "debug"}),
 		func() (string, error) {
-			t.Fatal("userConfigDir must not be consulted when VIRTUALOS_DATA_DIR is set")
+			t.Fatal("appDir must not be consulted when VIRTUALOS_DATA_DIR is set")
 			return "", nil
 		})
 	if err != nil {
@@ -62,7 +62,7 @@ func TestResolveRelativePathsBecomeAbsolute(t *testing.T) {
 	}
 }
 
-func TestResolveUserConfigDirError(t *testing.T) {
+func TestResolveAppDirError(t *testing.T) {
 	boom := errors.New("no home")
 	_, err := Resolve(env(nil), func() (string, error) { return "", boom })
 	if !errors.Is(err, boom) || !strings.Contains(err.Error(), EnvDataDir) {
@@ -70,7 +70,7 @@ func TestResolveUserConfigDirError(t *testing.T) {
 	}
 	// An explicit data dir must still work when the OS lookup is broken.
 	if _, err := Resolve(env(map[string]string{EnvDataDir: t.TempDir()}), func() (string, error) { return "", boom }); err != nil {
-		t.Fatalf("explicit dir must not need userConfigDir: %v", err)
+		t.Fatalf("explicit dir must not need appDir: %v", err)
 	}
 }
 
@@ -135,7 +135,7 @@ func TestCounterexampleBlankEnvTreatedAsUnset(t *testing.T) {
 	if err != nil {
 		return
 	}
-	if c.DataDir != filepath.Join(base, "VirtualOS") {
+	if c.DataDir != filepath.Join(base, "data") {
 		t.Fatalf("blank %s used literally: %q", EnvDataDir, c.DataDir)
 	}
 }

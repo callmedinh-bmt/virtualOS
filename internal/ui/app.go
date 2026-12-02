@@ -28,7 +28,9 @@ import (
 // Defaults used when Config leaves a field zero.
 const (
 	defaultInterval      = 2 * time.Second
-	defaultActionTimeout = 2 * time.Minute
+	// Safety net only: it must exceed the service timeouts (SlowTimeout 10m, InstallTimeout 30m),
+	// otherwise it kills long qemu-img jobs such as compact first (Windows reports that as "exit status 1").
+	defaultActionTimeout = 35 * time.Minute
 	defaultWidth         = 1280
 	defaultHeight        = 800
 	taskLimit            = 100
@@ -54,7 +56,7 @@ type Config struct {
 	Logger        *slog.Logger
 	Redraw        func()        // wakes the render loop after off-thread state changes; nil in headless use
 	Interval      time.Duration // data refresh period (default 2s)
-	ActionTimeout time.Duration // per-action timeout (default 2m)
+	ActionTimeout time.Duration // per-action timeout (default 35m)
 	Title         string
 	Width, Height int
 	FilePicker    FilePicker              // native file dialog; nil = ZenityPicker (tests inject a fake)

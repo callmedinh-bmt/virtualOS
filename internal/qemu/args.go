@@ -274,6 +274,10 @@ func BuildArgs(in ArgsInput) []string {
 	}
 	args = append(args, nicArgs(vm.NICs)...)
 	args = append(args, displayArgs(vm)...)
+	// A guest reboot inside the same QEMU process (e.g. after an OS install) leaves the
+	// display black under WHPX (vCPU state cannot be restored on reset). Exiting instead
+	// lets the user Start a fresh process, which boots normally.
+	args = append(args, "-action", "reboot=shutdown")
 	args = append(args, "-qmp", in.QMP.Spec())
 	if in.PidFile != "" {
 		args = append(args, "-pidfile", in.PidFile)

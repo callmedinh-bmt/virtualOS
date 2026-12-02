@@ -65,6 +65,7 @@ var allowedKeys = map[string]map[string]bool{
 var knownFlags = map[string]bool{
 	"-name": true, "-machine": true, "-cpu": true, "-smp": true, "-m": true, "-drive": true, "-cdrom": true,
 	"-boot": true, "-nic": true, "-display": true, "-vnc": true, "-device": true, "-qmp": true, "-pidfile": true,
+	"-action": true,
 }
 
 // checkStructure asserts flag/value alternation, known flags, and that no user data
@@ -207,6 +208,7 @@ func TestBuildArgsTable(t *testing.T) {
 		{"display none", func(v *model.VM) { v.Display = "none" }, "linux", []string{"-display", "none"}, "usb-tablet"},
 		{"iso boot order", func(v *model.VM) { v.ISO = "/iso/a.iso" }, "linux", []string{"-boot", "order=cd"}, ""},
 		{"no iso boot order", func(v *model.VM) {}, "linux", []string{"-boot", "order=c"}, "-cdrom"},
+		{"guest reboot exits qemu", func(v *model.VM) {}, "windows", []string{"-action", "reboot=shutdown"}, ""},
 		{"sata disk", func(v *model.VM) { v.Disks[0].Bus = "sata" }, "linux", []string{"-device", "ahci,id=ahci0"}, ""},
 		{"comma escaped", func(v *model.VM) { v.Name = "a,b" }, "linux", []string{"-name", "a,,b"}, ""},
 	}

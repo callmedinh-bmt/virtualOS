@@ -111,6 +111,9 @@ func TestInstallWindowsDownloadsLatestAndRunsSilently(t *testing.T) {
 	b, r, srv := newInstallBackend(t, qdir)
 	var gotBytes []byte
 	r.outputFn = func(name string, args []string) ([]byte, error) {
+		if len(args) == 1 && args[0] == "--version" {
+			return []byte("QEMU emulator\n"), nil // smoke test
+		}
 		gotBytes, _ = os.ReadFile(name) // installer file only exists during the call
 		fakeInstall(t, qdir)
 		return []byte("ok\n"), nil
@@ -124,9 +127,14 @@ func TestInstallWindowsDownloadsLatestAndRunsSilently(t *testing.T) {
 	if strings.Join(srv.requested(), "|") != strings.Join(want, "|") {
 		t.Fatalf("requests = %v, want %v", srv.requested(), want)
 	}
-	calls := r.outputCalls()
-	if len(calls) != 1 {
-		t.Fatalf("runner calls = %v, want exactly 1 direct run", calls)
+	allCalls := r.outputCalls()
+	// Since the fallback change, a successful install is followed by one smoke test (qemu-system --version).
+	if len(allCalls) != 2 {
+		t.Fatalf("runner calls = %v, want 1 direct run + 1 smoke test", allCalls)
+	}
+	calls := allCalls[:1]
+	if sm := allCalls[1]; filepath.Base(sm[0]) != "qemu-system-x86_64.exe" || len(sm) != 2 || sm[1] != "--version" {
+		t.Fatalf("smoke test call = %v", sm)
 	}
 	call := calls[0]
 	if filepath.Base(call[0]) != newInstaller {
@@ -172,19 +180,23 @@ func TestInstallWindowsElevatesViaPowerShellWhenDirectRunFails(t *testing.T) {
 	qdir := filepath.Join(t.TempDir(), "o'brien's qemu")
 	b, r, _ := newInstallBackend(t, qdir)
 	r.outputFn = func(name string, args []string) ([]byte, error) {
-		if name != powershell {
-			return []byte("requires elevation"), errors.New("exit status 740")
+		if name == powershell {
+			fakeInstall(t, qdir)
+			return nil, nil
 		}
-		fakeInstall(t, qdir)
-		return nil, nil
+		if len(args) == 1 && args[0] == "--version" {
+			return nil, nil // smoke test
+		}
+		return []byte("requires elevation"), errors.New("exit status 740")
 	}
 	if err := b.Install(context.Background(), nil); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	calls := r.outputCalls()
-	if len(calls) != 2 {
-		t.Fatalf("calls = %v, want direct run then powershell", calls)
+	all := r.outputCalls()
+	if len(all) != 3 {
+		t.Fatalf("calls = %v, want direct run, powershell, smoke test", all)
 	}
+	calls := all[:2]
 	installer := calls[0][0]
 	ps := calls[1]
 	if ps[0] != powershell || ps[len(ps)-2] != "-Command" {

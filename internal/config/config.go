@@ -14,7 +14,7 @@ const (
 	EnvQEMUDir  = "VIRTUALOS_QEMU_DIR"
 	EnvLogLevel = "VIRTUALOS_LOG_LEVEL"
 
-	appDirName      = "VirtualOS"
+	dataDirName     = "data"
 	defaultLogLevel = "info"
 	dirPerm         = 0o750
 )
@@ -39,8 +39,9 @@ func (c Config) LogsDir() string { return filepath.Join(c.DataDir, "logs") }
 func (c Config) LogFile() string { return filepath.Join(c.LogsDir(), "virtualos.log") }
 
 // Load reads the process environment and creates the data directories.
+// Default data dir is <folder of the executable>/data, so the app stays portable.
 func Load() (Config, error) {
-	cfg, err := Resolve(os.Getenv, os.UserConfigDir)
+	cfg, err := Resolve(os.Getenv, executableDir)
 	if err != nil {
 		return Config{}, err
 	}
@@ -50,16 +51,25 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-// Resolve computes the config without touching the disk. getenv and userConfigDir
+// executableDir returns the folder containing the running binary.
+func executableDir() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(exe), nil
+}
+
+// Resolve computes the config without touching the disk. getenv and appDir
 // are injected so tests do not depend on the real environment.
-func Resolve(getenv func(string) string, userConfigDir func() (string, error)) (Config, error) {
+func Resolve(getenv func(string) string, appDir func() (string, error)) (Config, error) {
 	dataDir := strings.TrimSpace(getenv(EnvDataDir))
 	if dataDir == "" {
-		base, err := userConfigDir()
+		base, err := appDir()
 		if err != nil {
 			return Config{}, fmt.Errorf("config: resolve default data dir (set %s to override): %w", EnvDataDir, err)
 		}
-		dataDir = filepath.Join(base, appDirName)
+		dataDir = filepath.Join(base, dataDirName)
 	}
 	dataDir, err := filepath.Abs(dataDir)
 	if err != nil {
