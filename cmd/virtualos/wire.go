@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -13,10 +14,11 @@ import (
 )
 
 // newService wires the real store, QEMU backend and host monitor into the Service.
-func newService(cfg config.Config, log *slog.Logger) (model.Service, error) {
+// The returned shutdown func kills every VM process still running; call it before exiting.
+func newService(cfg config.Config, log *slog.Logger) (model.Service, func(context.Context) error, error) {
 	st, err := store.NewJSONStore(cfg.VMsDir(), log.With("module", "store"))
 	if err != nil {
-		return nil, fmt.Errorf("open store: %w", err)
+		return nil, nil, fmt.Errorf("open store: %w", err)
 	}
 	be := qemu.New(qemu.Options{
 		DataDir: cfg.DataDir,
@@ -31,7 +33,7 @@ func newService(cfg config.Config, log *slog.Logger) (model.Service, error) {
 		DataDir: cfg.DataDir,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create service: %w", err)
+		return nil, nil, fmt.Errorf("create service: %w", err)
 	}
-	return svc, nil
+	return svc, be.Shutdown, nil
 }

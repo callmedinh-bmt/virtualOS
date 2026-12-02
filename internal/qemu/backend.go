@@ -25,6 +25,7 @@ var _ model.Backend = (*Backend)(nil)
 // Sentinel errors callers can test with errors.Is.
 var (
 	ErrAlreadyRunning = errors.New("vm is already running")
+	ErrShuttingDown   = errors.New("backend is shutting down")
 	ErrNotRunning     = errors.New("vm is not running")
 )
 
@@ -86,8 +87,10 @@ type Backend struct {
 	port    func() (int, error)
 	portOK  func(port int) bool
 
-	mu  sync.Mutex
-	vms map[int]*vmEntry
+	mu     sync.Mutex
+	vms    map[int]*vmEntry
+	closed bool           // set by Shutdown: no new VM may start afterwards
+	starts sync.WaitGroup // Starts in flight; Shutdown waits for them
 }
 
 // New creates a Backend.
@@ -241,6 +244,7 @@ func (b *Backend) Start(ctx context.Context, vm model.VM) error {
 	if err != nil {
 		return err
 	}
+	defer b.starts.Done()
 	b.log.Info("starting vm", "vm", vm.ID, "name", vm.Name)
 	if err := b.launch(ctx, vm, e); err != nil {
 		b.fail(e, err)
@@ -255,11 +259,15 @@ func (b *Backend) Start(ctx context.Context, vm model.VM) error {
 func (b *Backend) reserve(id int) (*vmEntry, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return nil, fmt.Errorf("vm %d: %w", id, ErrShuttingDown)
+	}
 	if old, ok := b.vms[id]; ok && isActive(old.state) {
 		return nil, fmt.Errorf("vm %d: %w", id, ErrAlreadyRunning)
 	}
 	e := &vmEntry{state: model.StateStarting, done: make(chan struct{})}
 	b.vms[id] = e
+	b.starts.Add(1) // under mu with the closed check, so Shutdown's Wait cannot race Add
 	return e, nil
 }
 
@@ -302,8 +310,17 @@ func (b *Backend) launch(ctx context.Context, vm model.VM, e *vmEntry) error {
 	}
 	b.mu.Lock()
 	e.proc, e.pid, e.started = proc, proc.PID(), b.now()
+	closed := b.closed
+	if closed {
+		e.stopRequested = true
+	}
 	b.mu.Unlock()
 	go b.watch(vm.ID, e, proc)
+	if closed {
+		// Shutdown ran while we were spawning and may have missed this process.
+		_ = proc.Kill()
+		return fmt.Errorf("vm %d: %w", vm.ID, ErrShuttingDown)
+	}
 	if err := b.waitReady(ctx, e, ep); err != nil {
 		return err
 	}
@@ -548,6 +565,67 @@ func (b *Backend) kill(id int, v vmView) error {
 		return fmt.Errorf("kill vm %d: %w", id, err)
 	}
 	return nil
+}
+
+// Shutdown force-kills every QEMU process this Backend started and waits (up to ctx) for them
+// to exit, so closing the app never leaves orphan VMs holding disks and ports. It is idempotent.
+func (b *Backend) Shutdown(ctx context.Context) error {
+	b.mu.Lock()
+	b.closed = true
+	b.mu.Unlock()
+	var errs []error
+	errs = append(errs, b.killActive()...)
+	// A Start between reserve and spawn has no proc yet; it kills itself once it sees closed.
+	// Wait for those so the final sweep below cannot miss a process.
+	idle := make(chan struct{})
+	go func() { b.starts.Wait(); close(idle) }()
+	select {
+	case <-idle:
+	case <-ctx.Done():
+		errs = append(errs, fmt.Errorf("wait for starting vms: %w", ctx.Err()))
+	}
+	live := b.activeEntries()
+	errs = append(errs, b.killActive()...)
+	for _, e := range live {
+		select {
+		case <-e.done:
+		case <-ctx.Done():
+			errs = append(errs, fmt.Errorf("wait for pid %d to exit: %w", e.pid, ctx.Err()))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// activeEntries returns entries that have a spawned process and are not yet stopped.
+func (b *Backend) activeEntries() []*vmEntry {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var live []*vmEntry
+	for _, e := range b.vms {
+		if e.proc != nil && isActive(e.state) {
+			live = append(live, e)
+		}
+	}
+	return live
+}
+
+// killActive kills every spawned, still-active process; already-exited ones are not errors.
+func (b *Backend) killActive() []error {
+	var errs []error
+	for _, e := range b.activeEntries() {
+		b.mu.Lock()
+		e.stopRequested = true
+		b.mu.Unlock()
+		b.log.Info("shutdown: killing vm", "pid", e.pid)
+		if err := e.proc.Kill(); err != nil {
+			select {
+			case <-e.done:
+			default:
+				errs = append(errs, fmt.Errorf("kill pid %d: %w", e.pid, err))
+			}
+		}
+	}
+	return errs
 }
 
 // Pause freezes the guest (QMP stop).
